@@ -170,8 +170,15 @@ function checkPull(L) {
 // the public entry points: all present, and draw() hands back positions, routes and paths that belong together
 function checkApi(L) {
   const bad = [], A = L.api || {};
-  ['draw', 'tidyMycelium', 'bestRead', 'tidyStress', 'mycelium', 'cleanUp', 'routeLinks', 'routePaths', 'groups', 'routeMetrics', 'metrics', 'score', 'setTimeLimit', 'now'].forEach((k) => { if (typeof A[k] !== 'function') bad.push('OntologyLayouts.' + k + ' missing'); });
+  ['draw', 'tidyMycelium', 'bestRead', 'tidyStress', 'mycelium', 'cleanUp', 'nameSpots', 'routeLinks', 'routePaths', 'groups', 'routeMetrics', 'metrics', 'score', 'setTimeLimit', 'now'].forEach((k) => { if (typeof A[k] !== 'function') bad.push('OntologyLayouts.' + k + ' missing'); });
   if (bad.length) return bad;
+  // names drawn at the middle of links: links between the same two classes (a link and its reverse, or several) get names that do not lie on each other, at any angle
+  for (const [dx, dy] of [[200, 0], [0, 150], [150, 150], [-120, 60]]) for (const cnt of [2, 3, 4]) {
+    const boxes = [{ w: 100, h: 40 }, { w: 100, h: 40 }], pos = [{ x: 0, y: 0 }, { x: dx, y: dy }], links = [];
+    for (let i = 0; i < cnt; i++) links.push(i % 2 ? [1, 0, 1, 50] : [0, 1, 1, 50]);
+    const sp = A.nameSpots(pos, boxes, links, { midNames: 14 });
+    for (let i = 0; i < cnt; i++) for (let j = i + 1; j < cnt; j++) if (Math.abs(sp[i].x - sp[j].x) < 50 && Math.abs(sp[i].y - sp[j].y) < 14) { bad.push(`nameSpots: names ${i} and ${j} of ${cnt} parallel links at (${dx}, ${dy}) lie on each other`); i = j = cnt; }
+  }
   const onBorder = (p, c, d) => { const ex = Math.abs(Math.abs(p.x - c.x) - d.w / 2), ey = Math.abs(Math.abs(p.y - c.y) - d.h / 2), inX = Math.abs(p.x - c.x) <= d.w / 2 + 0.5, inY = Math.abs(p.y - c.y) <= d.h / 2 + 0.5;
     return (ex < 0.5 && inY) || (ey < 0.5 && inX); };
   // the last two are dense enough that the routing pushes classes off Best Read's drawings (seeds found by trying; Tidy
@@ -395,6 +402,7 @@ if (process.argv.includes('--self-test')) {
     ['api', 'paths not clipped at the start class', code.replace('if (i < pl.length - 1 && inside(pl[i], A, items[s])) pl =', 'if (false) pl =')],
     ['api', 'draw() returns the positions before the routing moved classes', code.replace('return { pos: rr.pos, routes: rr.routes,', 'return { pos: clean, routes: rr.routes,')],
     ['api', 'no room left for the arrowhead', code.replace('let rem = Math.min(o.arrow,', 'let rem = Math.min(0,')],
+    ['api', 'the names of parallel links all at the one middle', code.replace('off = c * step', 'off = 0').replace('ux * c * T', '0').replace('uy * c * T', '0')],
     ['keep', 'exact keeping still runs the clean-up', code.replace('const clean = ex || o.cleanUp === false || lay.algo === "tidyMycelium" ? lay.pos :', 'const clean = o.cleanUp === false || lay.algo === "tidyMycelium" ? lay.pos :')],
     ['api', 'draw() defaults to Best Read, not Tidy Mycelium', code.replace('const kind = o.layout || (o.start ? "given" : "tidyMycelium")', 'const kind = o.layout || (o.start ? "given" : "auto")')],
     ['api', 'Tidy Mycelium places without the link names', code.replace('_tmBest(boxes, links, { seed: o.seed || 1, variant: v })', '_tmBest(boxes, links.map((e) => e.slice(0, 3)), { seed: o.seed || 1, variant: v })').replace('_ogLayoutCleanUp(r.pos, boxes, links, t0, false), cp', '_ogLayoutCleanUp(r.pos, boxes, links.map((e) => e.slice(0, 3)), t0, false), cp')],

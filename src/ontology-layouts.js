@@ -2360,7 +2360,7 @@
         const tagBox = (w, k) => { const mx = (X[E[k][0]] + X[E[k][1]]) / 2, my = (Y[E[k][0]] + Y[E[k][1]]) / 2, ex = Math.abs(X[w] - mx), ey = Math.abs(Y[w] - my);
           if (boxes[w].shape === 'circle') return Math.hypot(Math.max(0, ex - tagW[k] / 2), Math.max(0, ey - TH / 2)) < (boxes[w].r || hw[w]);
           return ex < hw[w] + tagW[k] / 2 && ey < hh[w] + TH / 2; };
-        const tagTag = (k, j) => Math.abs(X[E[k][0]] + X[E[k][1]] - X[E[j][0]] - X[E[j][1]]) / 2 < (tagW[k] + tagW[j]) / 2 && Math.abs(Y[E[k][0]] + Y[E[k][1]] - Y[E[j][0]] - Y[E[j][1]]) / 2 < TH;
+        const tagTag = (k, j) => !(Math.min(E[k][0], E[k][1]) === Math.min(E[j][0], E[j][1]) && Math.max(E[k][0], E[k][1]) === Math.max(E[j][0], E[j][1])) && Math.abs(X[E[k][0]] + X[E[k][1]] - X[E[j][0]] - X[E[j][1]]) / 2 < (tagW[k] + tagW[j]) / 2 && Math.abs(Y[E[k][0]] + Y[E[k][1]] - Y[E[j][0]] - Y[E[j][1]]) / 2 < TH;
         const tagRect = (k, m) => { const mx = (X[E[k][0]] + X[E[k][1]]) / 2, my = (Y[E[k][0]] + Y[E[k][1]]) / 2; return [mx - tagW[k] / 2 - m, my - TH / 2 - m, mx + tagW[k] / 2 + m, my + TH / 2 + m]; };
         function tags(S, ks) { let t = 0;
           for (const k of ks) { if (!tagW[k]) continue; const bb = tagRect(k, pM);
@@ -2636,6 +2636,26 @@
         const rr = _ogRouteLinks(clean, boxes, links, ex ? { settle: false, ...(o.route || {}) } : o.route);
         return { pos: rr.pos, routes: rr.routes, paths: _ogRoutePaths(rr.pos, boxes, links, rr.routes, { arrow: o.arrow || 0 }), groups: _ogGroups(boxes.length, links), algo: lay.algo };
       }
+      // Where an app that draws each link's name at the middle of the link (midNames) puts the name. Links between the same two classes
+      // share one middle, so their names would lie on each other: they are fanned apart instead, each name on its own arc (the middle
+      // one straight when the count is odd). links [[s, t, kind?, nameWidth?]]; returns one { x, y, offset, nx, ny } per link (null for
+      // a link from a class to itself). Draw the link as a curve whose middle lies `offset` px along the unit normal (nx, ny) from the
+      // straight line (a quadratic curve's control point at twice the offset) and put the name's centre at (x, y), which may lie a little
+      // along the link from that point so that wide names on a steep link do not touch.
+      function _ogNameSpots(pos, boxes, links, o = {}) {
+        const H = o.midNames || 14, step = Math.max(o.sep || 24, H + 10), by = new Map();
+        links.forEach((l, k) => { if (l[0] === l[1]) return; const key = Math.min(l[0], l[1]) + ":" + Math.max(l[0], l[1]); if (!by.has(key)) by.set(key, []); by.get(key).push(k); });
+        const out = links.map(() => null);
+        for (const ks of by.values()) {
+          const a = Math.min(links[ks[0]][0], links[ks[0]][1]), b = Math.max(links[ks[0]][0], links[ks[0]][1]), dx = pos[b].x - pos[a].x, dy = pos[b].y - pos[a].y, L = Math.hypot(dx, dy) || 1;
+          const nx = -dy / L, ny = dx / L, ux = dx / L, uy = dy / L, w = Math.max(...ks.map((k) => links[k][3] || 0)) + 2;
+          // the arcs are `step` apart across the link, which is not enough for wide names on a steep link: slide the names along it too, just far enough that neighbours do not touch
+          let T = 0; while (T < 400 && Math.abs(step * nx + T * ux) < w && Math.abs(step * ny + T * uy) < H + 2) T++;
+          ks.forEach((k, j) => { const c = j - (ks.length - 1) / 2, off = c * step;
+            out[k] = { x: (pos[a].x + pos[b].x) / 2 + nx * off + ux * c * T, y: (pos[a].y + pos[b].y) / 2 + ny * off + uy * c * T, offset: off, nx, ny }; });
+        }
+        return out;
+      }
       // Loaded as a script, this is the library's one global; as a module, import it (see README, "Using the code").
       const OntologyLayouts = {
         draw: _ogDraw,                 // (boxes, links, { arrow, seed, keep, exact, route }) -> { pos, routes, paths, groups, algo }: everything below in one call
@@ -2646,6 +2666,7 @@
         tidyStress: _ogCompactLayout,  // same
         mycelium: _ogGroupedLayout,    // same, or null for fewer than 8 classes
         cleanUp: _ogLayoutCleanUp,     // (pos, boxes, links, startedAt) -> [{x, y}]; startedAt: now() read before the layout
+        nameSpots: _ogNameSpots,       // (pos, boxes, links, { midNames, sep }) -> [{ x, y, offset, nx, ny }]: where to draw each link's name at its middle, parallel links fanned apart
         routeLinks: _ogRouteLinks,     // (pos, boxes, links, opts) -> { routes, pos, stats }: draw the classes at the returned pos
         routePaths: _ogRoutePaths,     // (pos, boxes, links, routes, { arrow }) -> [{ points, tip, angle }]
         groups: _ogGroups,             // (n, links) -> a group number per class

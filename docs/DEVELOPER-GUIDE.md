@@ -105,7 +105,7 @@ Your styling, selection, menus, data and the rest of your rendering stay as they
 |---|---|---|
 | `layout` | `'tidyMycelium'` | Tidy Mycelium: the core in closely linked groups, the parts hanging off it in the open space round them, the clean-up, then the empty space taken in. `'given'`: your positions, see `start`. The earlier layouts (`'auto'`, `'compact'`, `'grouped'`, `'tree'`) are described under [Best Read and the earlier layouts](#best-read-and-the-earlier-layouts). |
 | `prefer` | `'fewer-problems'` | What matters most to you. `'fewer-problems'`: the fewest crossed links and links through nodes. `'smaller'`: drawings about a quarter smaller, with about 9% more problems. `'faster'`: about 40% less time, with about 6% more problems and drawings about a quarter larger. See [What to expect](#what-to-expect). |
-| `midNames` | none | If your app draws each link's name at the middle of the link (instead of where the routing places it), the name's height in px. The last step, which takes in the empty space, then never makes a name cover a node or another name. Give each link its `nameWidth` too: the layout leaves that much room along the link. |
+| `midNames` | none | If your app draws each link's name at the middle of the link (instead of where the routing places it), the name's height in px. The last step, which takes in the empty space, then never makes a name cover a node or another name. Give each link its `nameWidth` too: the layout leaves that much room along the link. Links between the same two nodes share one middle, so their names would lie on each other: place every name with `nameSpots(pos, boxes, links, { midNames })` (below), never at a bare midpoint. |
 | `start` | none | Your own positions, one `{x, y}` per box. Implies `layout: 'given'`: overlaps are removed, then the clean-up and the routing run. |
 | `cleanUp` | `true` | `false` skips the clean-up after your own positions (`start`) or a kept drawing (`keep`). Tidy Mycelium always runs its own clean-up. |
 | `timeLimit` | `1000` | Work limit for this call, in ms of the reference laptop. See [Time and graph size](#time-and-graph-size). |
@@ -174,6 +174,8 @@ const r = L.routeLinks(lay.pos, boxes, links, { straight: false });
 const paths = L.routePaths(r.pos, boxes, links, r.routes, { arrow: 8 });
 const m = L.routeMetrics(r.pos, boxes, links, r.routes); // { cross, thru, sharp, labelOver, bends, area, ... }: for your own tests
 ```
+
+`nameSpots(pos, boxes, links, { midNames })` is for apps that draw their own links with the name at the middle: it returns `{ x, y, offset, nx, ny }` per link, where links between the same two nodes are fanned apart (a link and its reverse, or two relationships). Draw each link as a curve whose middle lies `offset` px along the unit normal `(nx, ny)` from the straight line (for a quadratic curve, put the control point at twice the offset) and centre the name on `(x, y)`; the names then never lie on each other. (`draw` and `routeLinks` already place names this way.)
 
 `tidyMycelium` takes the same `prefer` and `midNames` as `draw`. `routeMetrics` counts crossed links, links through nodes (within 9 px), sharp crossings and covered link names. It is useful in your app's tests to check that a change in your data or node sizes keeps drawings readable.
 
