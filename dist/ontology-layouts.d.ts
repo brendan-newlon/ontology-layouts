@@ -134,6 +134,8 @@ export interface OntologyLayouts {
   mycelium(boxes: Box[], links: Link[], opts?: { seed?: number; roomy?: boolean }): { pos: Point[]; algo: string } | null;
   /** startedAt: now() read before your layout ran (the clean-up gets what is left of the limit, at most a third of it). topDown: keep subclasses below. */
   cleanUp(pos: Point[], boxes: Box[], links: Link[], startedAt: number, topDown?: boolean): Point[];
+  /** Where to draw each link's name at the middle of the link: links between the same two classes are fanned apart (offset px along the unit normal nx, ny from the straight line; draw the link as a curve through that point). null for a link from a class to itself. */
+  nameSpots(pos: Point[], boxes: Box[], links: Link[], opts?: { midNames?: number; sep?: number }): ({ x: number; y: number; offset: number; nx: number; ny: number } | null)[];
   routeLinks(pos: Point[], boxes: Box[], links: Link[], opts?: RouteOptions): { routes: Route[]; pos: Point[]; stats: Record<string, unknown> };
   routePaths(pos: Point[], boxes: Box[], links: Link[], routes: Route[] | null, opts?: { arrow?: number; samples?: number }): Path[];
   groups(n: number, links: Link[]): number[];
@@ -155,6 +157,7 @@ export const bestRead: OntologyLayouts['bestRead'];
 export const tidyStress: OntologyLayouts['tidyStress'];
 export const mycelium: OntologyLayouts['mycelium'];
 export const cleanUp: OntologyLayouts['cleanUp'];
+export const nameSpots: OntologyLayouts['nameSpots'];
 export const routeLinks: OntologyLayouts['routeLinks'];
 export const routePaths: OntologyLayouts['routePaths'];
 export const groups: OntologyLayouts['groups'];
