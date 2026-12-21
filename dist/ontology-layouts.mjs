@@ -1745,11 +1745,14 @@ function _ogPlaceLoops(C) {
       for (const f of nearM) { if (f === k) continue; const b = BB[f]; if (b.x2 + g < bb.x1 || b.x1 - g > bb.x2 || b.y2 + g < bb.y1 || b.y1 - g > bb.y2) continue;
         cost += _ogPolyCross(pl, PL[f], bb, b)[0] * W.cross;
         if (g > 0) { const d = _ogPolyGap(pl, bb, PL[f], b, g); if (d < g) soft += W.near * (1 - d / g); } }
-      for (const it of items) { const d = cd(s, it.s); if (d < u + K.endApart - 1e-6) { cost += 7; viol++; } else if (d < u + 12) soft += 2 * (1 - (d - u - K.endApart) / (10 - K.endApart)); } // a link end under or beside the mouth
+      const pa = c.L.ports[0], pb = c.L.ports[1]; let endHit = false; // an end under the mouth or a port on an end: one offense however many ends
+      for (const it of items) { const d = cd(s, it.s); if (d < u + K.endApart - 1e-6) { cost += 7; endHit = true; } else if (d < u + 12) { soft += 2 * (1 - (d - u - K.endApart) / (10 - K.endApart));
+        if (d < u + 6) { const q = _ogRimAt(hw, hh, it.s); if (Math.min(Math.hypot(pa.x - q.x, pa.y - q.y), Math.hypot(pb.x - q.x, pb.y - q.y)) < K.endApart - 1e-6) { cost += 7; endHit = true; } } } } // a link end under or beside the mouth (round a corner the distance along the border is more than the distance apart)
+      if (endHit) viol++;
       for (const bl of blocks) { const d = cd(s, bl.s);
         if (d < u + bl.h) { if (!(c.into === bl && u >= bl.h + K.loopApart - 1e-6)) { cost += 7; viol += 3; continue; } } // overlapping loops must nest one in the other (an offense against another loop counts triple: it is worse than a link end under the mouth)
         else if (d - u - bl.h < K.loopApart - 1e-6) viol += 3; // ports on one another
-        for (const l of bl.ls) if (Math.hypot(l.tip.x - c.tip.x, l.tip.y - c.tip.y) < K.tipApart) viol += 3; }
+        for (const l of bl.ls) { if (Math.hypot(l.tip.x - c.tip.x, l.tip.y - c.tip.y) < K.tipApart) viol += 3; if (d - u - bl.h < 6 && Math.min(...l.ports.flatMap((q) => [Math.hypot(q.x - pa.x, q.y - pa.y), Math.hypot(q.x - pb.x, q.y - pb.y)])) < K.loopApart + 0.2) viol += 3; } }
       return { cost, soft, viol };
     };
     // slides the link ends (and loops placed) round the border apart so that an arc of `need` px opens, their order kept, at
@@ -1775,7 +1778,7 @@ function _ogPlaceLoops(C) {
       const after = [...ks2].reduce((s, k) => s + costOf(k, NP.get(k)[0], NP.get(k)[1], ks2), 0);
       if (after > before + 2 * W.cross) { mEnds.forEach(([q], i) => (R[q.k].ports = old[i])); return null; } // a loop in view is worth a crossing or two among the links moved
       NP.forEach(([pl, bb], k) => { PL[k] = pl; BB[k] = bb; }); mEnds.forEach(([q, nx]) => { q.s = (((best.c + nx) % per) + per) % per; q.th = undefined; });
-      for (const [q, nx] of mBlocks) { q.s = (((best.c + nx) % per) + per) % per; for (const l of q.ls) { const c2 = build(q.s, l.u, l.reach, l.sh); R[l.k].loop = c2.L.loop; R[l.k].ports = c2.L.ports; PL[l.k] = c2.pl; BB[l.k] = c2.bb; l.tip = c2.tip; } }
+      for (const [q, nx] of mBlocks) { q.s = (((best.c + nx) % per) + per) % per; for (const l of q.ls) { const c2 = build(q.s, l.u, l.reach, l.sh); R[l.k].loop = c2.L.loop; R[l.k].ports = c2.L.ports; PL[l.k] = c2.pl; BB[l.k] = c2.bb; l.tip = c2.tip; l.ports = c2.L.ports; } }
       return best.c;
     };
     for (const k of ks) {
@@ -1783,7 +1786,7 @@ function _ogPlaceLoops(C) {
       const tryC = (c, how) => { if (!c) return false; const j = judge(k, c); c.how = how; c.cost = j.cost; c.viol = j.viol; if (!c.viol && c.cost < ACC && covered(c, k) > 0.4) { c.viol++; c.cost += 7; }
         c.rank = c.cost + j.soft; if (!best || c.viol < best.viol || (c.viol === best.viol && c.rank < best.rank - 1e-9)) best = c; return !c.viol && c.cost < ACC && j.soft < o.loopClean; };
       const clean = () => best && !best.viol && best.cost < ACC;
-      const commit = () => { const c = best, l = { k, u: c.u, reach: c.reach, sh: c.sh, tip: c.tip }; R[k].loop = c.L.loop; R[k].ports = c.L.ports; PL[k] = c.pl; BB[k] = c.bb; nearM.push(k);
+      const commit = () => { const c = best, l = { k, u: c.u, reach: c.reach, sh: c.sh, tip: c.tip, ports: c.L.ports }; R[k].loop = c.L.loop; R[k].ports = c.L.ports; PL[k] = c.pl; BB[k] = c.bb; nearM.push(k);
         if (c.into) { c.into.ls.push(l); c.into.h = c.u; } else blocks.push({ s: c.s, h: c.u, ls: [l] });
         stats.loops++; stats[c.how] = (stats[c.how] || 0) + 1; if (c.viol) stats.loopsBad = (stats.loopsBad || 0) + 1; };
       const G = gaps(), wide = G.filter((g) => g.w >= NEED); let ok = false;
@@ -2791,9 +2794,12 @@ function _ogDraw(boxes, links, opts) {
     if (j == null) { pairAt.set(k, lay1.length); lay1.push(e.slice()); continue; }
     const f = lay1[j]; if ((e[3] || 0) > (f[3] || 0)) f[3] = e[3]; if (e[2] === 2) f[2] = 2; }
   // A class with a link to itself needs room for the loop: the placement keeps loopRoom px more round it on every side
-  // (the routing, which draws the loop in that room, sees the real box), and does not see the self-link itself.
-  const loopRoom = o.loopRoom == null ? 36 : o.loopRoom, hasLoop = new Set(links.filter((e) => e[0] === e[1]).map((e) => e[0]));
-  const layBoxes = loopRoom > 0 && hasLoop.size ? boxes.map((b, i) => (hasLoop.has(i) ? { ...b, w: b.w + 2 * loopRoom, h: b.h + 2 * loopRoom } : b)) : boxes;
+  // (the routing, which draws the loop in that room, sees the real box), and does not see the self-link itself. A class with
+  // several loops gets 11 px more for each further one (up to three more): they stand one outside the other when the border
+  // has no free arcs for them (_OG_LOOP.nestReach).
+  const loopRoom = o.loopRoom == null ? 36 : o.loopRoom, nLoops = new Map(); for (const e of links) if (e[0] === e[1]) nLoops.set(e[0], (nLoops.get(e[0]) || 0) + 1);
+  const hasLoop = new Set(nLoops.keys()), roomOf = (i) => loopRoom + _OG_LOOP.nestReach * Math.min(3, nLoops.get(i) - 1);
+  const layBoxes = loopRoom > 0 && hasLoop.size ? boxes.map((b, i) => (hasLoop.has(i) ? { ...b, w: b.w + 2 * roomOf(i), h: b.h + 2 * roomOf(i) } : b)) : boxes;
   const layLinks = hasLoop.size ? lay1.filter((e) => e[0] !== e[1]) : lay1.length < links.length ? lay1 : links;
   // keep: an earlier drawing's positions (null for new classes). The new classes are placed round the old ones, then the
   // clean-up and the routing make local moves (old classes move a few percent of the drawing, a redraw about a third).
