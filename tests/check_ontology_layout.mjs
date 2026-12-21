@@ -375,35 +375,78 @@ function checkOpened(gs, lab) {
   if (!line || !/\.imported/.test(line)) bad.push('the Lab writes its notes on an opened graph (its class names and links) to the storage');
   return bad;
 }
-// 12. loops
-function checkLoops(L) {
-  const bad = [], seen = [];
-  [model(7, 30, 14), model(8, 45, 22)].forEach((m, i) => {
-    const edges = m.edges.map((e) => [...e, 50]);
-    [3, 3, 8, 12, 12, 12, 20].forEach((v) => edges.push([v, v, v % 2 ? 2 : 1, 40]));
-    const d = L.api.draw(m.D, edges, { seed: 1, layout: 'tidyMycelium' }), tips = new Map();
-    edges.forEach(([s, t], k) => {
-      if (s !== t) return;
-      const p = d.paths[k], pts = Array.isArray(p) ? p : p && p.points, c = d.pos[s], hw = m.D[s].w / 2, hh = m.D[s].h / 2, tag = `model ${i}, class ${s}`;
-      if (!pts || pts.length < 4) { bad.push(`${tag}: a self-link without a drawn loop`); return; }
-      const out = (q) => Math.hypot(Math.max(Math.abs(q.x - c.x) - hw, 0), Math.max(Math.abs(q.y - c.y) - hh, 0));
-      const reach = Math.max(...pts.map(out)); if (reach < 12) bad.push(`${tag}: the loop reaches only ${reach.toFixed(0)} px out of the class (12 needed)`);
-      const edge = (q) => Math.abs(Math.max(Math.abs(q.x - c.x) - hw, Math.abs(q.y - c.y) - hh));
-      if (edge(pts[0]) > 1.5 || edge(pts[pts.length - 1]) > 1.5) bad.push(`${tag}: the loop does not start and end on the border`);
-      d.pos.forEach((q, w) => { if (w !== s && pts.some((z) => Math.abs(z.x - q.x) < m.D[w].w / 2 + 2 && Math.abs(z.y - q.y) < m.D[w].h / 2 + 2)) bad.push(`${tag}: the loop runs through class ${w}`); });
-      const A = pts[pts.length - 1], B = pts[pts.length - 2], tx = A.x - B.x, ty = A.y - B.y, ax = c.x - A.x, ay = c.y - A.y;
-      const err = Math.acos(Math.max(-1, Math.min(1, (tx * ax + ty * ay) / ((Math.hypot(tx, ty) * Math.hypot(ax, ay)) || 1)))) * 180 / Math.PI; seen.push(err);
-      if (err > 55) bad.push(`${tag}: the loop comes back aimed ${err.toFixed(0)} degrees away from the class center (55 allowed)`);
-      const tip = pts.reduce((a2, q) => (out(q) > out(a2) ? q : a2), pts[0]), mine = tips.get(s) || [];
-      if (mine.some((q) => Math.hypot(q.x - tip.x, q.y - tip.y) < 14)) bad.push(`${tag}: two loops stand on one another`);
-      mine.push(tip); tips.set(s, mine);
-    });
+// 12. loops: a loop (self-link) is visible in every layout, also on crowded classes
+//   visible = stands at least 12 px out of its class; touches no other class (2 px); has its two ends on the class's border, at
+//   least 4 px apart, each at least 2 px from every other link's end there (so it is not hidden under one); is not covered by
+//   another link (at most 40% of it within 1.5 px of one); stands apart from the class's other loops (ports 3 px, tips 8 px, one
+//   inside another is fine); and its arrowhead points within 55 degrees of the class center (15 on average over the loops).
+// The cases: the captured 25-class model whose loop is on a flat class crowded by links (the loop must be clear of the links
+// beside it and small), generated models with loops on a quarter of the classes and several on one class, a hub with 24 links
+// round a small box, and a hub with 44 links, loops on it and on a few classes round it; each in every layout the library offers.
+function hubModel(seed, deg, w, h) {
+  let a = seed; const rnd = () => { a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const D = [{ w, h }], edges = [];
+  for (let i = 1; i <= deg; i++) { D.push({ w: 50 + ((rnd() * 50) | 0), h: 20 }); edges.push(i % 3 ? [0, i, 1, 40] : [i, 0, i % 2 ? 2 : 1, 40]); }
+  for (let k = 0; k < deg / 2; k++) { const s = 1 + ((rnd() * deg) | 0), t = 1 + ((rnd() * deg) | 0); if (s !== t) edges.push([s, t, 1, 40]); }
+  return { D, edges };
+}
+const segDist = (p, a, b) => { const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy; let t = l2 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0; t = Math.max(0, Math.min(1, t)); return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy); };
+// the violations of visibility of every loop of one drawing: d = draw(.., arrow 0), d8 = the same routes with arrowheads
+function loopViolations(d, d8, D, edges, tag, overfull) {
+  const bad = [], ptsOf = (p) => (Array.isArray(p) ? p : p && p.points), tips = new Map(), ends = new Map(), seen = [];
+  edges.forEach(([s, t], k) => { const p = ptsOf(d.paths[k]); if (!p || p.length < 2) return; if (s !== t) { (ends.get(s) || ends.set(s, []).get(s)).push(p[0]); (ends.get(t) || ends.set(t, []).get(t)).push(p[p.length - 1]); } });
+  const loops = new Map(); edges.forEach(([s, t], k) => { if (s === t) (loops.get(s) || loops.set(s, []).get(s)).push(k); });
+  edges.forEach(([s, t], k) => {
+    if (s !== t) return;
+    const pts = ptsOf(d.paths[k]), c = d.pos[s], hw = D[s].w / 2, hh = D[s].h / 2, at = `${tag}, class ${s}, loop ${k}`;
+    if (!pts || pts.length < 4) { bad.push(`${at}: a self-link without a drawn loop`); return; }
+    const out = (q) => Math.hypot(Math.max(Math.abs(q.x - c.x) - hw, 0), Math.max(Math.abs(q.y - c.y) - hh, 0)), edge = (q) => Math.abs(Math.max(Math.abs(q.x - c.x) - hw, Math.abs(q.y - c.y) - hh));
+    const reach = Math.max(...pts.map(out)); if (reach < 12) bad.push(`${at}: stands only ${reach.toFixed(0)} px out of its class (12 needed)`);
+    const a = pts[0], b = pts[pts.length - 1];
+    if (edge(a) > 1.5 || edge(b) > 1.5) bad.push(`${at}: does not start and end on the border`);
+    if (!overfull && Math.hypot(a.x - b.x, a.y - b.y) < 4) bad.push(`${at}: its mouth is under 4 px wide`);
+    d.pos.forEach((q, w) => { if (w !== s && pts.some((z) => Math.abs(z.x - q.x) < D[w].w / 2 + 2 && Math.abs(z.y - q.y) < D[w].h / 2 + 2)) bad.push(`${at}: touches class ${w}`); });
+    if (!overfull) for (const q of ends.get(s) || []) for (const e of [a, b]) if (Math.hypot(e.x - q.x, e.y - q.y) < 2 - 1e-6) bad.push(`${at}: hidden under the end of another link`);
+    // covered by other links
+    let near = 0, tot = 0; for (let i = 2; i < pts.length - 2; i++) { tot++; let hit = false;
+      edges.forEach((_, f) => { if (hit || f === k) return; const q = ptsOf(d.paths[f]); if (!q) return; for (let j = 0; j < q.length - 1 && !hit; j++) if (segDist(pts[i], q[j], q[j + 1]) < 1.5) hit = true; }); if (hit) near++; }
+    if (!overfull && tot && near / tot > 0.4) bad.push(`${at}: ${(100 * near / tot).toFixed(0)}% of it lies on other links`);
+    // apart from the class's other loops
+    const tip = pts.reduce((a2, q) => (out(q) > out(a2) ? q : a2), pts[0]);
+    for (const f of loops.get(s)) { if (f >= k) continue; const q = ptsOf(d.paths[f]), qa = q[0], qb = q[q.length - 1], qt = tips.get(f);
+      if (Math.min(...[[a, qa], [a, qb], [b, qa], [b, qb]].map(([x, y]) => Math.hypot(x.x - y.x, x.y - y.y))) < 3 - 1e-6) bad.push(`${at}: its port lies on a port of loop ${f}`);
+      if (qt && Math.hypot(qt.x - tip.x, qt.y - tip.y) < 8) bad.push(`${at}: stands on loop ${f} (tips under 8 px apart)`); }
+    tips.set(k, tip);
+    const ang = d8.paths[k].angle, tp = d8.paths[k].tip, want = Math.atan2(c.y - tp.y, c.x - tp.x), df = Math.atan2(Math.sin(ang - want), Math.cos(ang - want)), deg = Math.abs(df) * 180 / Math.PI;
+    seen.push(deg); if (deg > 55) bad.push(`${at}: the arrowhead points ${deg.toFixed(0)} degrees away from the class center (55 allowed)`);
   });
-  if (seen.length && seen.reduce((a, b) => a + b, 0) / seen.length > 20) bad.push(`loops come back aimed ${(seen.reduce((a, b) => a + b, 0) / seen.length).toFixed(0)} degrees from the class center on average (20 allowed)`);
+  return { bad, seen };
+}
+function checkLoops(L) {
+  const bad = [], seen = [], cases = [];
+  { const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/self-loop-model.json', import.meta.url), 'utf8')), idx = new Map(fx.nodes.map((n, i) => [n.id, i]));
+    cases.push({ name: 'captured model', D: fx.nodes.map((n) => ({ w: n.w, h: n.h })), edges: fx.edges.map((e) => [idx.get(e.s), idx.get(e.t), e.type === 'subclass' ? 2 : 1, e.nw]), layouts: ['tidyMycelium'], named: true }); }
+  for (const [i, m] of [model(7, 30, 14), model(8, 45, 22)].entries()) { const edges = m.edges.map((e) => [...e, 50]); [3, 3, 8, 12, 12, 12, 20, 25].forEach((v) => edges.push([v, v, v % 2 ? 2 : 1, 40])); cases.push({ name: `model ${i}`, D: m.D, edges, layouts: ['tidyMycelium', 'auto', 'compact', 'grouped', 'tree', 'given'] }); }
+  { const h = hubModel(3, 24, 70, 20); h.edges.push([0, 0, 1, 40], [0, 0, 2, 40], [5, 5, 1, 40]); cases.push({ name: 'crowded hub', D: h.D, edges: h.edges, layouts: ['tidyMycelium', 'auto', 'tree', 'given'] }); }
+  { const h = hubModel(4, 28, 60, 22); h.edges.push([0, 0, 1, 40], [0, 0, 2, 40], [0, 0, 1, 40], [7, 7, 2, 40], [9, 9, 1, 40], [9, 9, 2, 40]); cases.push({ name: 'hub crowded on all sides', D: h.D, edges: h.edges, layouts: ['tidyMycelium', 'auto', 'given'] }); }
+  { const h = hubModel(5, 48, 60, 22); h.edges.push([0, 0, 1, 40], [0, 0, 2, 40], [0, 0, 1, 40]); cases.push({ name: 'hub with more link ends than its border holds', D: h.D, edges: h.edges, layouts: ['tidyMycelium', 'auto', 'given'], overfull: true }); }
+  { const D = Array.from({ length: 6 }, () => ({ w: 80, h: 24 })), edges = [[0, 1, 1, 40], [1, 2, 1, 40], [2, 3, 2, 40], [3, 4, 1, 40], [4, 5, 1, 40]]; for (let i = 0; i < 5; i++) edges.push([2, 2, i % 2 ? 1 : 2, 40]); edges.push([4, 4, 1, 40]); cases.push({ name: 'five loops on one class', D, edges, layouts: ['tidyMycelium', 'auto', 'given'] }); }
+  for (const cs of cases) for (const layout of cs.layouts) {
+    const tag = `${cs.name}, ${layout}`, o = { seed: 1, layout }; if (layout === 'given') o.start = cs.D.map((_, i) => ({ x: (i % 8) * 160 + ((i * 37) % 23), y: Math.floor(i / 8) * 90 + ((i * 53) % 29) }));
+    const d = L.api.draw(cs.D, cs.edges, o), d8 = { paths: L.api.routePaths(d.pos, cs.D, cs.edges, d.routes, { arrow: 8 }) }; d8.pos = d.pos;
+    const r = loopViolations(d, d8, cs.D, cs.edges, tag, cs.overfull); bad.push(...r.bad); seen.push(...r.seen);
+    if (cs.named) { // the loop on the flat class Model, crowded by links: small and clear of the link beside it
+      const k = cs.edges.findIndex(([s, t]) => s === t), p = d.paths[k].points, xs = p.map((q) => q.x), ys = p.map((q) => q.y); let gap = 1e9;
+      cs.edges.forEach((_, f) => { if (f === k) return; const q = d.paths[f].points; for (let i = 2; i < p.length - 2; i++) for (let j = 0; j < q.length - 1; j++) gap = Math.min(gap, segDist(p[i], q[j], q[j + 1])); });
+      const sz = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)); if (sz > 60) bad.push(`${tag}: the loop on Model is ${sz.toFixed(0)} px across (60 allowed)`);
+      if (gap < 8) bad.push(`${tag}: the loop on Model comes within ${gap.toFixed(1)} px of another link (8 needed)`); }
+  }
+  if (seen.length && seen.reduce((a, b) => a + b, 0) / seen.length > 15) bad.push(`loops come back aimed ${(seen.reduce((a, b) => a + b, 0) / seen.length).toFixed(0)} degrees from the class center on average (15 allowed)`);
   return bad;
 }
 function runAll(code, lab = labSrc, gs = graphsSrc) {
   const out = { clock: checkClock(code) }, L = load(code);
+  if (process.env.ONLY) { const one = { loops: checkLoops }[process.env.ONLY]; if (one) return { clock: out.clock, [process.env.ONLY]: one(L) }; } // ONLY=loops: the loop checks alone
   out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab);
   return out;
 }
