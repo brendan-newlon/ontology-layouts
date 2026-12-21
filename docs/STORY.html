@@ -371,7 +371,7 @@ clean:  rounds of single moves → leaf units → region spreading → group mov
 <tr><td class="l">Keep the strengths of each version in one layout rather than choosing between them.</td><td class="l">One layout places with room (fewest problems) and then takes the room back in bands (small drawings). Developers who care most about size or speed choose a preference instead of a different layout.</td></tr>
 </tbody></table></div>
 <div class="prose">
-<p><strong>Try it yourself.</strong> The Layout Lab and the Layout Playback are in this repository (<code>Start Layout Lab.cmd</code>, or <code>tools/layout-bench/lab.html</code> and <code>playback.html</code>). Readers can tidy drawings by hand, say why, and teach the layouts a principle we missed. The method is not specific to diagrams: any problem a person can look at and fix better than they can describe is a candidate. <code>docs/SHOW-AND-TELL-LABS.md</code> is a guide to the method and to building a lab of your own with an AI assistant, and <code>docs/PLAYBACK-AND-LAB.md</code> has the technical contract for adapting the two pages.</p>
+<p><strong>Try it yourself.</strong> The <a href="../index.html#lab" target="_top">Layout Lab and Layout Playback</a> run on this site, in your browser, with nothing to install; a smaller copy of the Lab is on this page too (<a href="#lab">open it</a>). To run them on your own computer, get the <a href="https://github.com/brendan-newlon/ontology-layouts" target="_blank" rel="noopener">repository</a> and start <a href="https://github.com/brendan-newlon/ontology-layouts/blob/main/Start%20Layout%20Lab.cmd" target="_blank" rel="noopener"><code>Start Layout Lab.cmd</code></a>, or open <code>tools/layout-bench/lab.html</code>. Readers can tidy drawings by hand, say why, and teach the layouts a principle we missed. The method is not specific to diagrams: any problem a person can look at and fix better than they can describe is a candidate. <a href="https://github.com/brendan-newlon/ontology-layouts/blob/main/docs/SHOW-AND-TELL-LABS.md" target="_blank" rel="noopener"><code>docs/SHOW-AND-TELL-LABS.md</code></a> is a guide to the method and to building a lab of your own with an AI assistant, and <a href="https://github.com/brendan-newlon/ontology-layouts/blob/main/docs/PLAYBACK-AND-LAB.md" target="_blank" rel="noopener"><code>docs/PLAYBACK-AND-LAB.md</code></a> has the technical contract for adapting the two pages.</p>
 </div>
 <details class="code lab" id="lab">
   <summary>Open the Layout Lab: tidy a drawing yourself, say why, and take the session to an AI assistant</summary>
@@ -3624,6 +3624,10 @@ const TEACH = [{"graph":"big","labels":["Party","Person","Customer","Employee","
   // draw on first open (an SVG sized while the fold is closed has no size)
   host.addEventListener("toggle", () => { if (host.open && !svg) open(key); });
   if (location.hash === "#lab") { host.open = true; open(key); }
+  // a link to the Lab fold (the contents, "open it") opens it: the browser only scrolls to a closed fold
+  const reveal = () => { if (!host.open) host.open = true; };
+  window.addEventListener("hashchange", () => { if (location.hash === "#lab") reveal(); });
+  document.addEventListener("click", (ev) => { const a = ev.target.closest && ev.target.closest('a[href="#lab"]'); if (a) reveal(); });
 })();
 </script>
 </body>

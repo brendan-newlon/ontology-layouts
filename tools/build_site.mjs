@@ -95,7 +95,7 @@ const slug = (t) => t.toLowerCase().replace(/<[^>]+>/g, '').replace(/[^a-z0-9 -]
 function inline(t) {
   const codes = []; t = t.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
   t = esc(t).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, txt, href) => `<a href="${/^(https?:|#)/.test(href) ? href : REPO + '/blob/main/' + href.replace(/^\.\.\//, '')}">${txt}</a>`);
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, txt, href) => /^https:\/\/brendan-newlon\.github\.io\/ontology-layouts\/#\w+/.test(href) ? `<a ${site(href.split('#')[1])}>${txt}</a>` : `<a href="${/^(https?:|#)/.test(href) ? href : REPO + '/blob/main/' + href.replace(/^\.\.\//, '')}">${txt}</a>`);
   return t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[+i])}</code>`);
 }
 function markdown(md) {
