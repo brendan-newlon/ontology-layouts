@@ -426,15 +426,20 @@ function checkLoops(L) {
   const bad = [], seen = [], cases = [];
   { const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/self-loop-model.json', import.meta.url), 'utf8')), idx = new Map(fx.nodes.map((n, i) => [n.id, i]));
     cases.push({ name: 'captured model', D: fx.nodes.map((n) => ({ w: n.w, h: n.h })), edges: fx.edges.map((e) => [idx.get(e.s), idx.get(e.t), e.type === 'subclass' ? 2 : 1, e.nw]), layouts: ['tidyMycelium'], named: true }); }
-  for (const [i, m] of [model(7, 30, 14), model(8, 45, 22)].entries()) { const edges = m.edges.map((e) => [...e, 50]); [3, 3, 8, 12, 12, 12, 20, 25].forEach((v) => edges.push([v, v, v % 2 ? 2 : 1, 40])); cases.push({ name: `model ${i}`, D: m.D, edges, layouts: ['tidyMycelium', 'auto', 'compact', 'grouped', 'tree', 'given'] }); }
+  for (const [i, m] of [model(7, 30, 14), model(8, 45, 22)].entries()) { const edges = m.edges.map((e) => [...e, 50]); [3, 3, 8, 12, 12, 12, 20, 25].forEach((v) => edges.push([v, v, v % 2 ? 2 : 1, 40])); cases.push({ name: `model ${i}`, D: m.D, edges, layouts: ['tidyMycelium', 'auto', 'compact', 'grouped', 'tree', 'given', 'keep'] }); }
   { const h = hubModel(3, 24, 70, 20); h.edges.push([0, 0, 1, 40], [0, 0, 2, 40], [5, 5, 1, 40]); cases.push({ name: 'crowded hub', D: h.D, edges: h.edges, layouts: ['tidyMycelium', 'auto', 'tree', 'given'] }); }
   { const h = hubModel(4, 28, 60, 22); h.edges.push([0, 0, 1, 40], [0, 0, 2, 40], [0, 0, 1, 40], [7, 7, 2, 40], [9, 9, 1, 40], [9, 9, 2, 40]); cases.push({ name: 'hub crowded on all sides', D: h.D, edges: h.edges, layouts: ['tidyMycelium', 'auto', 'given'] }); }
   { const h = hubModel(5, 48, 60, 22); h.edges.push([0, 0, 1, 40], [0, 0, 2, 40], [0, 0, 1, 40]); cases.push({ name: 'hub with more link ends than its border holds', D: h.D, edges: h.edges, layouts: ['tidyMycelium', 'auto', 'given'], overfull: true }); }
-  { const D = Array.from({ length: 6 }, () => ({ w: 80, h: 24 })), edges = [[0, 1, 1, 40], [1, 2, 1, 40], [2, 3, 2, 40], [3, 4, 1, 40], [4, 5, 1, 40]]; for (let i = 0; i < 5; i++) edges.push([2, 2, i % 2 ? 1 : 2, 40]); edges.push([4, 4, 1, 40]); cases.push({ name: 'five loops on one class', D, edges, layouts: ['tidyMycelium', 'auto', 'given'] }); }
+  { const D = Array.from({ length: 6 }, () => ({ w: 80, h: 24 })), edges = [[0, 1, 1, 40], [1, 2, 1, 40], [2, 3, 2, 40], [3, 4, 1, 40], [4, 5, 1, 40]]; for (let i = 0; i < 5; i++) edges.push([2, 2, i % 2 ? 1 : 2, 40]); edges.push([4, 4, 1, 40]); cases.push({ name: 'five loops on one class', D, edges, layouts: ['tidyMycelium', 'auto', 'given'], roomFor: new Map([[2, 5]]) }); }
   for (const cs of cases) for (const layout of cs.layouts) {
-    const tag = `${cs.name}, ${layout}`, o = { seed: 1, layout }; if (layout === 'given') o.start = cs.D.map((_, i) => ({ x: (i % 8) * 160 + ((i * 37) % 23), y: Math.floor(i / 8) * 90 + ((i * 53) % 29) }));
+    const tag = `${cs.name}, ${layout}`, o = { seed: 1, layout };
+    if (layout === 'keep') { // loops added to a drawing that must not move (an exploration adds a self-link to a class already drawn)
+      const plain = cs.edges.filter(([s, t]) => s !== t); o.keep = L.api.draw(cs.D, plain, { seed: 1 }).pos; o.exact = true; delete o.layout; }
+    if (layout === 'given') o.start = cs.D.map((_, i) => ({ x: (i % 8) * 160 + ((i * 37) % 23), y: Math.floor(i / 8) * 90 + ((i * 53) % 29) }));
     const d = L.api.draw(cs.D, cs.edges, o), d8 = { paths: L.api.routePaths(d.pos, cs.D, cs.edges, d.routes, { arrow: 8 }) }; d8.pos = d.pos;
     const r = loopViolations(d, d8, cs.D, cs.edges, tag, cs.overfull); bad.push(...r.bad); seen.push(...r.seen);
+    for (const [v, nl] of cs.roomFor || []) { // the layout keeps 36 px round a class with a loop and 11 px more for each further loop (three at most)
+      const want = 36 + 11 * Math.min(3, nl - 1); d.pos.forEach((q, w) => { if (w === v) return; const gap = Math.max(Math.abs(q.x - d.pos[v].x) - (cs.D[w].w + cs.D[v].w) / 2, Math.abs(q.y - d.pos[v].y) - (cs.D[w].h + cs.D[v].h) / 2); if (layout !== 'given' && gap < want - 1) bad.push(`${tag}: class ${w} stands ${gap.toFixed(0)} px from class ${v}, which has ${nl} loops (${want} px kept free)`); }); }
     if (cs.named) { // the loop on the flat class Model, crowded by links: small and clear of the link beside it
       const k = cs.edges.findIndex(([s, t]) => s === t), p = d.paths[k].points, xs = p.map((q) => q.x), ys = p.map((q) => q.y); let gap = 1e9;
       cs.edges.forEach((_, f) => { if (f === k) return; const q = d.paths[f].points; for (let i = 2; i < p.length - 2; i++) for (let j = 0; j < q.length - 1; j++) gap = Math.min(gap, segDist(p[i], q[j], q[j + 1])); });
@@ -454,6 +459,7 @@ function runAll(code, lab = labSrc, gs = graphsSrc) {
 const src = fs.readFileSync(appPath, 'utf8'), code = layoutCode(src);
 if (process.argv.includes('--self-test')) {
   // each fixture breaks one thing; the matching check must report it
+  const once = (src, a, b) => { if (src.split(a).length !== 2) throw new Error('fixture anchor not found exactly once: ' + a.slice(0, 70)); return src.replace(a, () => b); };
   const fixtures = [
     ['clock', 'a wall-clock read in a layout function', code.replace('function _ogClCrossings(P, EE) {', 'function _ogClCrossings(P, EE) { const _t = performance.now();')],
     ['grid', 'the grid skips every third cell along a link', code.replace('f(cy * G.cols + cx);', 'if ((cx + cy) % 3) f(cy * G.cols + cx);')],
@@ -462,11 +468,15 @@ if (process.argv.includes('--self-test')) {
     ['tree', 'the passes after the clean-up ignore the subclass links', code.replace('const level = (v) => !dn ||', 'const level = (v) => true ||')],
     ['tree', 'levels by the shallowest superclass, not the deepest', code.replace('atLeast[k] = Math.max(atLeast[k], level[v] + 1);', 'atLeast[k] = atLeast[k] || level[v] + 1;')],
     ['routes', 'parallel links all on the straight line', code.replace('off: ks.map((_, i) => (i - (ks.length - 1) / 2) * o.sep)', 'off: ks.map(() => 0)')],
-    ['routes', 'self-links left without a loop', code.replace('R[k].loop = best.L.loop;', 'R[k].nope = best.L.loop;')],
-    ['loops', 'loops flush against the class', code.replace('loopReach: 25', 'loopReach: 3')],
-    ['loops', 'loops not kept off other classes', code.replace('loopReach: 25', 'loopReach: 200').replace('if (_ogPolyThru(pl, bb, P, N, w, o.pad)) c += o.W.thru;', 'if (false) c += 0;')],
-    ['loops', 'loops leaving straight out, not aimed at the center', code.replace('loopAim: 1,', 'loopAim: 0,').replace('near: 3, aim: 0.05 }', 'near: 3, aim: 0 }')],
-    ['loops', 'two loops of one class on the same place', code.replace('if (!pass && mine.some(', 'if (false && mine.some(').replace('c += _ogPolyCross(pl, PL[f], bb, BB[f])[0] * o.W.cross;', 'c += 0;').replace('if (o.loopNear > 0) {', 'if (false) {')],
+    ['routes', 'self-links left without a loop', once(code, 'R[k].loop = c.L.loop;', 'R[k].nope = c.L.loop;')],
+    ['loops', 'loops flush against the class', once(once(code, 'LR = Math.max(o.loopReach, K.seen + 2)', 'LR = 3'), 'Math.max(reach, K.seen + 2)', 'reach')],
+    ['loops', 'loops not kept off other classes', once(once(code, 'loopReach: 25', 'loopReach: 200'), 'for (const w of nearN) if (_ogPolyThru(pl, bb, P, N, w, o.pad)) { cost += W.thru; if (_ogPolyThru(pl, bb, P, N, w, 2)) viol++; }', '')],
+    ['loops', 'loops leaving straight out, not aimed at the center', once(once(code, 'loopAim: 1,', 'loopAim: 0,'), 'near: 3, aim: 0.05 }', 'near: 3, aim: 0 }')],
+    ['loops', 'two loops of one class on the same place', once(once(once(code, 'const it = items.concat(blocks).sort((a, b) => a.s - b.s), g = [];', 'const it = items.slice().sort((a, b) => a.s - b.s), g = [];'), 'for (const bl of blocks) { const d = cd(s, bl.s);', 'for (const bl of []) { const d = cd(s, bl.s);'), 'const nestIn = blocks.filter((b) => b.ls.length < 4)', 'const nestIn = blocks.filter(() => false)')],
+    ['loops', 'loops placed without looking at the link ends round the class', once(once(code, 'const it = items.concat(blocks).sort((a, b) => a.s - b.s), g = [];', 'const it = blocks.slice().sort((a, b) => a.s - b.s), g = [];'), 'for (const it of items) { const d = cd(s, it.s); if (d < u + K.endApart - 1e-6) {', 'for (const it of []) { const d = cd(s, it.s); if (d < u + K.endApart - 1e-6) {')],
+    ['loops', 'no guard for crowded classes: no nesting, no room, no squeezing', once(once(once(code, 'if (nestIn) {', 'if (false) {'), 'if (items.length || blocks.length) for (const need of', 'if (false) for (const need of'), 'if (sq && sq.w >= 9 &&', 'if (false &&')],
+    ['loops', 'loops ignoring the direction of the links beside them, and links running under them', once(once(once(code, ', ...lims(c, a, b) });', ' });'), '{ ...sh, ...lm }', 'sh'), 'covered(c, k) > 0.4', 'covered(c, k) > 9')],
+    ['loops', 'no room grown for a class with several loops', once(code, '_OG_LOOP.nestReach * Math.min(3, nLoops.get(i) - 1)', '0')],
     ['routes', 'bends kept even when they make things worse', code.replace('if (r.c < best.c - 0.5) { best = r; bestW = w; }', 'if (r.c > best.c) { best = r; bestW = w; }').replace('if (bestW !== b.way && best.c < c0 - 0.5) {', 'if (bestW !== b.way) {')],
     ['routes', 'the routing checks not counted on the work clock', code.replace('_ogWorkN[2] += 14 * (n + m) + pl.length * 28; _ogWorkN[5]++;', '').replace('_ogClSegX(a, b, cc, d)', '_ogFreeX(a, b, cc, d)').replace('if (_ogClSegBox(ax, ay, bx, by, hw, hh)) return true;', 'if (_ogFreeBox(ax, ay, bx, by, hw, hh)) return true;')
       + '\nfunction _ogFreeX(a, b, c, d) { const w = _ogWorkN[0], r = _ogClSegX(a, b, c, d); _ogWorkN[0] = w; return r; }\nfunction _ogFreeBox(a, b, c, d, e, f) { const w = _ogWorkN[1], r = _ogClSegBox(a, b, c, d, e, f); _ogWorkN[1] = w; return r; }\n'],
