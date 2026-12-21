@@ -23,7 +23,7 @@
       function _ogSetTimeLimit(ms) { const prev = 1500 * _ogClk.scale; _ogClk.scale = Math.max(0.05, (+ms || 1000) / 1500); return prev; }
       function _ogNow() {
         const v = _ogWorkMs(); if (!_ogClk.depth || _OG_TUNE.noWall) return v; // noWall: experiments only, drawings independent of this computer's load
-        const w = _ogClk.v0 + (performance.now() - _ogClk.w0) / (_OG_WALL_CAP * _ogClk.scale); return w > v ? w : v;
+        const w = _ogClk.v0 + (performance.now() - _ogClk.w0) / ((_OG_TUNE.wallCap || _OG_WALL_CAP) * _ogClk.scale); return w > v ? w : v;
       }
       // Runs fn as one timed run (nested calls join the outer run); afterwards the clock never runs backwards.
       function _ogClocked(fn) {
@@ -2744,6 +2744,7 @@
         metrics: _ogPlacementMetrics,  // (pos, boxes, links as [{s, t}]) -> straight-line measures with a 3 px margin, as ranked
         score: _ogPlacementScore,      // (metrics) -> number, lower is more readable
         setTimeLimit: _ogSetTimeLimit, // (ms) -> previous limit; default 1000 (the routing keeps at least its time at 1500), on the work clock
-        now: _ogNow                    // () -> ms on the work clock
+        now: _ogNow,                   // () -> ms on the work clock
+  tune: _OG_TUNE                 // settings for experiments and tests (wallCap: a larger wall-clock allowance, so a drawing is the same whatever this computer's load)
       };
       // ── end of the layouts ──
