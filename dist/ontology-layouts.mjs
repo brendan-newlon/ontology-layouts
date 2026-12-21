@@ -1630,7 +1630,49 @@ function _ogApart(pos, items, edges) {
 // fraction t along the line between the two centers and d px to its left (d < 0: right); the path is a Catmull-Rom curve
 // from the start through the bends to the end (_ogRoutePoly). Same input, same routes: the time limit is on the work clock.
 // items [{w, h}] as drawn, edges [[s, t, kind, nameWidth?]] -> { routes (one per edge), stats }.
-const _OG_ROUTE = { sep: 24, pad: 9, samples: 8, bends: true, crossBends: true, ports: 3, portGap: 10, labels: true, labelH: 14, labelSide: true, settle: true, straight: false, arcs: true, budgetMs: 250, W: { thru: 10, cross: 6, sharp: 3, len: 5, bend: 1.5, turn: 3, out: 1 } };
+const _OG_ROUTE = { sep: 24, pad: 9, samples: 8, bends: true, crossBends: true, ports: 3, portGap: 10, loopReach: 25, loopAim: 1, loopTilt: 55, loopSplay: 12, loopMouth: 16, loopBulge: 0, loopNear: 12, labels: true, labelH: 14, labelSide: true, settle: true, straight: false, arcs: true, budgetMs: 250, W: { thru: 10, cross: 6, sharp: 3, len: 5, bend: 1.5, turn: 3, out: 1, near: 3, aim: 0.05 } };
+// The shapes a self-link's loop may take; the placement tries each at every place round the class and keeps the cheapest
+// (crossings, class or link close by, link ends at its mouth, aim away from the class center, plus pen). Round and small first,
+// narrow when the round one does not fit, leaning one way when a neighbor is on the other side.
+_OG_ROUTE.loopShapes = [{ r: 0.7, w: 4, b: 0.35, pen: 0 }, { r: 0.7, w: 4, b: 0.3, a0: 0.3, pen: 0.4 }, { r: 0.7, w: 4, b: 0.3, a1: 0.3, pen: 0.4 },
+  { r: 1, w: 0, b: 0, pen: 0.8 }, { r: 0.75, w: 0, b: 0.1, pen: 0.6 }, { r: 0.85, w: 2, b: 0.2, pen: 0.3 }];
+// A class's border as one closed path of length 2(w + h) times two, walked clockwise from the middle of the top side; s is
+// the distance along it. _ogRimParam: the s of a point (x, y) from the class center (ray: the point where the line from the
+// center through (x, y) meets the border). _ogLoopAt: a self-link's loop standing on the border at s: the two ends (ports,
+// u px either side of s along the border, round corners) and the two points of the loop's outer edge, `reach` px out. Each
+// leg stands out along the line from the class center through its end (loopAim 1; 0 = straight out from the border), kept
+// within loopTilt degrees of straight out so a loop on the long side of a flat class still stands clear of it, and the two
+// legs are at least 2 x loopSplay degrees apart, so the arrowhead where the loop comes back points at the center (give or
+// take loopSplay) and the loop is never a thin sliver.
+function _ogRimParam(hw, hh, x, y, ray) {
+  if (ray) { const k = Math.max(Math.abs(x) / hw, Math.abs(y) / hh) || 1; x /= k; y /= k; }
+  const per = 4 * (hw + hh);
+  if (Math.abs(x) * hh >= Math.abs(y) * hw) return x > 0 ? hw + (y + hh) : hw + 2 * hh + 2 * hw + (hh - y);
+  return y > 0 ? hw + 2 * hh + (hw - x) : (x >= 0 ? x : per + x);
+}
+function _ogRimAt(hw, hh, s) {
+  const per = 4 * (hw + hh); s = ((s % per) + per) % per;
+  if (s < hw) return { x: s, y: -hh, nx: 0, ny: -1 };
+  if ((s -= hw) < 2 * hh) return { x: hw, y: -hh + s, nx: 1, ny: 0 };
+  if ((s -= 2 * hh) < 2 * hw) return { x: hw - s, y: hh, nx: 0, ny: 1 };
+  if ((s -= 2 * hw) < 2 * hh) return { x: -hw, y: hh - s, nx: -1, ny: 0 };
+  return { x: -hw + (s - 2 * hh), y: -hh, nx: 0, ny: -1 };
+}
+// sh: one of the shapes the placement may try {r: reach factor, a0/a1: aim factor of each leg (so a loop may lean one way),
+// w: px added to the mouth, b: bulge (fraction of reach) that makes the loop rounder, pen: what choosing it costs}
+function _ogLoopAt(hw, hh, s, u, reach, o, sh) {
+  sh = sh || {}; reach *= sh.r == null ? 1 : sh.r; u += sh.w || 0;
+  const a = _ogRimAt(hw, hh, s - u), c = _ogRimAt(hw, hh, s), b = _ogRimAt(hw, hh, s + u); // the middle one counts as much as the ends: on a short side the ends lie on the sides above and below
+  let nx = a.nx + c.nx + b.nx, ny = a.ny + c.ny + b.ny; const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+  const na = Math.atan2(ny, nx), TAU = 2 * Math.PI, rad = Math.PI / 180;
+  const aim = o && o.loopAim != null ? o.loopAim : 1, tilt = (o && o.loopTilt != null ? o.loopTilt : 55) * rad, splay = (o && o.loopSplay != null ? o.loopSplay : 12) * rad, bulge = ((o && o.loopBulge) || 0) + (sh.b || 0);
+  const turn = (p, f) => { let d = Math.atan2(p.y, p.x) - na; d -= TAU * Math.round(d / TAU); return Math.max(-tilt, Math.min(tilt, aim * f * d)); }; // how far a leg leans from straight out, toward the center line
+  let t0 = na + turn(a, sh.a0 == null ? 1 : sh.a0), t1 = na + turn(b, sh.a1 == null ? 1 : sh.a1);
+  if (t1 - t0 < 2 * splay) { const m = (t0 + t1) / 2; t0 = m - splay; t1 = m + splay; }
+  const leg = (p, t, side) => { const k = reach / Math.max(0.55, Math.cos(t - na)), w = reach * bulge * side; return { x: p.x + Math.cos(t) * k + Math.sin(t) * w, y: p.y + Math.sin(t) * k - Math.cos(t) * w }; }; // `reach` px clear of the border; the bulge pushes the point out to its side
+  const off = (p, t) => Math.abs(((t - Math.atan2(p.y, p.x)) % TAU + 1.5 * TAU) % TAU - TAU / 2); // how far a leg points from straight away from the center, in radians
+  return { ports: [{ x: a.x, y: a.y }, { x: b.x, y: b.y }], loop: [leg(a, t0, 1), leg(b, t1, -1)], aimOff: Math.max(off(a, t0), off(b, t1)) / rad };
+}
 function _ogRoutePts(A, B, bends) {
   const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L;
   return bends.map((h) => ({ x: A.x + h.t * dx + h.d * nx, y: A.y + h.t * dy + h.d * ny }));
@@ -1665,6 +1707,19 @@ function _ogPolyCross(p, q, bp, bq) {
     }
   }
   return [c, sh];
+}
+// the least distance from the points of path p (all but its first and last two) to path q, or gap when it is more than gap
+function _ogPolyGap(p, bp, q, bq, gap) {
+  if (bp.x2 + gap < bq.x1 || bq.x2 + gap < bp.x1 || bp.y2 + gap < bq.y1 || bq.y2 + gap < bp.y1) return gap;
+  let m = gap;
+  for (let i = 2; i < p.length - 2; i++) {
+    const a = p[i];
+    for (let j = 0; j < q.length - 1; j++) {
+      const b = q[j], c = q[j + 1], dx = c.x - b.x, dy = c.y - b.y, l2 = dx * dx + dy * dy; let w = l2 ? ((a.x - b.x) * dx + (a.y - b.y) * dy) / l2 : 0; w = w < 0 ? 0 : w > 1 ? 1 : w;
+      const d = Math.hypot(a.x - b.x - w * dx, a.y - b.y - w * dy); if (d < m) m = d;
+    }
+  }
+  return m;
 }
 // does the path touch the box of class v (half-sizes plus pad)?
 function _ogPolyThru(pl, bb, P, N, v, pad) {
@@ -1734,37 +1789,7 @@ function _ogRouteRun(pos, items, edges, opts) {
     b.ks.forEach((k, i) => { const d = (i - (b.ks.length - 1) / 2) * sp, q = { x: nx * d, y: ny * d }; R[k].ports = [{ ...q }, { ...q }]; });
   });
   lap("arcs");
-  // 2. self-links: a loop on the side of the class (a corner, or along a side: 12 places in all) whose wedge is the most
-  //    open: fewest links and classes inside the loop, fewest links crossing it, fewest link ends leaving that way
-  const dirs = Array.from({ length: n }, () => []);
-  E.forEach((e) => { if (e.s === e.t) return; const a = Math.atan2(P[e.t].y - P[e.s].y, P[e.t].x - P[e.s].x); dirs[e.s].push(a); dirs[e.t].push(a + Math.PI); });
-  const SL = E.map((e) => (e.s === e.t ? null : [P[e.s], P[e.t]])), SB = SL.map((l) => l && _ogPolyBox(l));
-  const loopAt = (v, sx, sy, r, sh) => { const hw = N[v].w / 2, hh = N[v].h / 2;
-    if (sx && sy) return { loop: [{ x: sx * (hw + r * 0.3), y: sy * (hh + r) }, { x: sx * (hw + r), y: sy * (hh + r * 0.3) }], ports: [{ x: sx * hw * 0.55, y: sy * hh }, { x: sx * hw, y: sy * hh * 0.2 }] };
-    // along the top or bottom: centered, or shifted toward either end of the side (sh = -1, 0, 1) to clear a link leaving there
-    if (sy) { const u = Math.min(hw * 0.5, 16), c = (sh || 0) * Math.max(0, hw - u - 2); return { loop: [{ x: c - u - r * 0.5, y: sy * (hh + r) }, { x: c + u + r * 0.5, y: sy * (hh + r) }], ports: [{ x: c - u, y: sy * hh }, { x: c + u, y: sy * hh }] }; }
-    const u = hh * 0.5; return { loop: [{ x: sx * (hw + r), y: -u - r * 0.5 }, { x: sx * (hw + r), y: u + r * 0.5 }], ports: [{ x: sx * hw, y: -u }, { x: sx * hw, y: u }] }; };
-  const loopsAt = new Map();
-  E.forEach((e, k) => {
-    if (e.s !== e.t) return; const v = e.s, used = loopsAt.get(v) || []; loopsAt.set(v, used);
-    const r = 22 + 8 * Math.floor(used.length / 8); let best = null;
-    for (const [sx, sy, sh] of [[1, -1, 0], [1, 1, 0], [-1, 1, 0], [-1, -1, 0], [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 1, -1], [0, 1, 1], [0, -1, -1], [0, -1, 1]]) {
-      if (used.some((u) => u[0] === sx && u[1] === sy && (u[2] === sh || !sy || sx))) continue;
-      const L = loopAt(v, sx, sy, r, sh), pl = _ogRoutePoly(P[v], P[v], L, o.samples), bb = _ogPolyBox(pl); _ogWorkN[2] += 14 * (n + m);
-      const a = Math.atan2(sy * N[v].h, sx * N[v].w); let c = 0;
-      dirs[v].forEach((d) => { const x = Math.abs(((d - a) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI); if (x < Math.PI / 4) c += 1; });
-      for (let u = 0; u < n; u++) if (u !== v) { if (_ogPolyThru(pl, bb, P, N, u, o.pad)) c += o.W.thru;
-        else if (Math.abs(P[u].x - (bb.x1 + bb.x2) / 2) < (N[u].w + bb.x2 - bb.x1) / 2 + 12 && Math.abs(P[u].y - (bb.y1 + bb.y2) / 2) < (N[u].h + bb.y2 - bb.y1) / 2 + 12) c += 2; }
-      for (let f = 0; f < m; f++) if (SL[f]) c += _ogPolyCross(pl, SL[f], bb, SB[f])[0] * o.W.cross; // its own links too: one leaving inside the loop crosses it
-      if (!best || c < best.c - 1e-9) best = { c, sx, sy, sh, L };
-    }
-    if (!best) best = { sx: 1, sy: -1, sh: 0, L: loopAt(v, 1, -1, r + 8) };
-    used.push([best.sx, best.sy, best.sh]);
-    R[k].loop = [{ ...best.L.loop[0] }, { ...best.L.loop[1] }];
-    R[k].ports = best.L.ports;
-    stats.loops++;
-  });
-  lap("loops");
+  // 2. self-links: placed after step 4, when every other link is where it will be drawn (see "self-links" below)
   // the box round the classes: a bend that takes a link outside it costs W.out per 20 px, so a link goes round obstacles
   // through the open space inside the drawing rather than in a wide arc beyond its edge
   let fx1 = Infinity, fy1 = Infinity, fx2 = -Infinity, fy2 = -Infinity;
@@ -1865,6 +1890,46 @@ function _ogRouteRun(pos, items, edges, opts) {
     }
   }
   lap("ports");
+  // 2. self-links, placed now that every other link is where it will be drawn: a loop on the stretch of the class's border
+  //    with the most room. The border is walked round in steps (about 10 px); each place is judged on the loop drawn there:
+  //    a class or link end close to it, links crossing it, and the other links' ends meeting the border near its mouth.
+  //    Of the places with the fewest problems, the one farthest from any link end wins. The loop reaches loopReach px out.
+  if (E.some((e) => e.s === e.t)) {
+    const rimEnds = (v, skip) => { // where every other link meets the border of class v, as a distance along it
+      const hw = N[v].w / 2, hh = N[v].h / 2, out = [];
+      E.forEach((e, f) => { if (f === skip || (e.s === e.t && !R[f].loop)) return;
+        if (e.s === e.t) { if (e.s === v) R[f].ports.forEach((q) => out.push(_ogRimParam(hw, hh, q.x, q.y))); return; }
+        for (const which of [0, 1]) { if ((which ? e.t : e.s) !== v) continue;
+          const pt = R[f].ports && R[f].ports[which]; if (pt) { out.push(_ogRimParam(hw, hh, pt.x, pt.y)); continue; }
+          const pts = _ogRoutePts(P[e.s], P[e.t], R[f].bends), to = which === 0 ? (pts[0] || P[e.t]) : (pts[pts.length - 1] || P[e.s]);
+          out.push(_ogRimParam(hw, hh, to.x - P[v].x, to.y - P[v].y, true)); } });
+      return out; };
+    const loopsAt = new Map(); // class -> the places (distance along its border) of the loops put there so far
+    E.forEach((e, k) => {
+      if (e.s !== e.t) return; const v = e.s, mine = loopsAt.get(v) || [], hw = N[v].w / 2, hh = N[v].h / 2, per = 4 * (hw + hh), u = Math.max(8, Math.min(o.loopMouth, 0.6 * Math.min(hw, hh))), reach = o.loopReach;
+      const ends = rimEnds(v, k), step = Math.max(6, per / Math.max(16, Math.min(60, Math.round(per / 10)))), thr = u + 16, shapes = o.loopShapes && o.loopShapes.length ? o.loopShapes : [{}];
+      let best = null;
+      for (let pass = 0; pass < 2 && !best; pass++) for (let s = 0; s < per - 1e-6; s += step) {
+        // two loops of one class never stand on each other (the second pass, when no other place is left, allows it)
+        if (!pass && mine.some((q) => Math.abs(((s - q) % per + 1.5 * per) % per - per / 2) < 2 * u + 6)) continue;
+        for (const sh of shapes) {
+          const L = _ogLoopAt(hw, hh, s, u, reach, o, sh), pl = _ogRoutePoly(P[v], P[v], L, o.samples), bb = _ogPolyBox(pl); _ogWorkN[2] += 14 * (n + m);
+          let c = (sh.pen || 0) + o.W.aim * Math.max(0, L.aimOff - 15), near = per; // a shape that leaves the aim at the center costs a little
+          for (let w = 0; w < n; w++) if (w !== v) { if (_ogPolyThru(pl, bb, P, N, w, o.pad)) c += o.W.thru;
+            else if (Math.abs(P[w].x - (bb.x1 + bb.x2) / 2) < (N[w].w + bb.x2 - bb.x1) / 2 + 12 && Math.abs(P[w].y - (bb.y1 + bb.y2) / 2) < (N[w].h + bb.y2 - bb.y1) / 2 + 12) c += 2; }
+          for (let f = 0; f < m; f++) if (f !== k && (E[f].s !== E[f].t || R[f].loop)) {
+            c += _ogPolyCross(pl, PL[f], bb, BB[f])[0] * o.W.cross;
+            if (o.loopNear > 0) { const g = _ogPolyGap(pl, bb, PL[f], BB[f], o.loopNear); if (g < o.loopNear) c += o.W.near * (1 - g / o.loopNear); } // another link running close beside the loop
+          }
+          for (const q of ends) { const dd = Math.abs(((s - q) % per + 1.5 * per) % per - per / 2); near = Math.min(near, dd); if (dd < thr) c += 7 * (1 - dd / thr); } // dd: the distance along the border
+          c -= 0.5 * Math.min(near, 120) / 120;
+          if (!best || c < best.c - 1e-9) best = { c, L, s };
+        }
+      }
+      mine.push(best.s); loopsAt.set(v, mine); R[k].loop = best.L.loop; R[k].ports = best.L.ports; PL[k] = _ogRoutePoly(P[v], P[v], R[k], o.samples); BB[k] = _ogPolyBox(PL[k]); stats.loops++;
+    });
+  }
+  lap("loops");
   // 5. names: on the path or just beside it (touching it, on either side), where they cover no class and no other name,
   //    and as few links as possible; on the path wins a tie
   if (o.labels) {
@@ -2605,6 +2670,7 @@ function _ogTidyMycelium(boxes, links, opts) {
 //   start: [{x, y}] positions from your own layout, used with layout "given" (or alone: start implies "given")
 //   cleanUp: false skips the clean-up (default true)
 //   timeLimit: ms of work for this call (default: the library's limit, 1000; see setTimeLimit)
+//   loopRoom: px kept free round a class with a link to itself, on every side, so its loop fits (default 36; 0 = none)
 //   seed, roomy, arrow (px, 0 = no arrowheads), route: options for _ogRouteLinks, keep / exact (keeping a drawing).
 // boxes may carry shape: "circle" | "ellipse" (and r for a circle): the paths then end on that shape, not the box.
 // -> { pos, routes, paths, groups, algo }. pos is the final position of every class: the link routing may push a class
@@ -2620,22 +2686,26 @@ function _ogDraw(boxes, links, opts) {
   for (const e of links) { const k = Math.min(e[0], e[1]) + "," + Math.max(e[0], e[1]), j = pairAt.get(k);
     if (j == null) { pairAt.set(k, lay1.length); lay1.push(e.slice()); continue; }
     const f = lay1[j]; if ((e[3] || 0) > (f[3] || 0)) f[3] = e[3]; if (e[2] === 2) f[2] = 2; }
-  const layLinks = lay1.length < links.length ? lay1 : links;
+  // A class with a link to itself needs room for the loop: the placement keeps loopRoom px more round it on every side
+  // (the routing, which draws the loop in that room, sees the real box), and does not see the self-link itself.
+  const loopRoom = o.loopRoom == null ? 36 : o.loopRoom, hasLoop = new Set(links.filter((e) => e[0] === e[1]).map((e) => e[0]));
+  const layBoxes = loopRoom > 0 && hasLoop.size ? boxes.map((b, i) => (hasLoop.has(i) ? { ...b, w: b.w + 2 * loopRoom, h: b.h + 2 * loopRoom } : b)) : boxes;
+  const layLinks = hasLoop.size ? lay1.filter((e) => e[0] !== e[1]) : lay1.length < links.length ? lay1 : links;
   // keep: an earlier drawing's positions (null for new classes). The new classes are placed round the old ones, then the
   // clean-up and the routing make local moves (old classes move a few percent of the drawing, a redraw about a third).
   // exact: true keeps every old class exactly where it was (no clean-up, the routing moves no class).
   const kind = o.layout || (o.start ? "given" : "tidyMycelium"), lo = { seed: o.seed, roomy: o.roomy };
   if (kind === "given" && !(o.start && o.start.length === boxes.length)) throw new Error('layout "given" needs start: one {x, y} per box');
-  const ex = o.keep && o.exact, lay = o.keep ? { pos: _ogClocked(() => _ogPlaceNew(o.keep, boxes, layLinks)), algo: "keep" }
+  const ex = o.keep && o.exact, lay = o.keep ? { pos: _ogClocked(() => _ogPlaceNew(o.keep, layBoxes, layLinks)), algo: "keep" }
     : kind === "given" ? { pos: o.start.map((p) => ({ x: +p.x || 0, y: +p.y || 0 })), algo: "given" }
     : boxes.length < 2 ? { pos: boxes.map(() => ({ x: 0, y: 0 })), algo: "single" } // the layouts need two classes; an exploration starts from one
-    : kind === "tree" ? { ..._ogClocked(() => _ogTreeLayout(boxes, layLinks, lo)), algo: "tree" }
-    : kind === "compact" ? _ogCompactLayout(boxes, layLinks, lo)
-    : kind === "grouped" ? (_ogGroupedLayout(boxes, layLinks, lo) || _ogCompactLayout(boxes, layLinks, lo))
-    : kind === "auto" ? _ogAutoLayout(boxes, layLinks, lo)
-    : _ogTidyMycelium(boxes, layLinks, { seed: o.seed, prefer: o.prefer, midNames: o.midNames });
-  if (kind === "given") { const N = boxes.map((b) => ({ w: b.w + 16, h: b.h + 12 })); _ogClSeparate(lay.pos, N, 6, 200); } // your layout may let boxes touch
-  const clean = ex || o.cleanUp === false || lay.algo === "tidyMycelium" ? lay.pos : _ogLayoutCleanUp(lay.pos, boxes, layLinks, t0, lay.algo === "tree");
+    : kind === "tree" ? { ..._ogClocked(() => _ogTreeLayout(layBoxes, layLinks, lo)), algo: "tree" }
+    : kind === "compact" ? _ogCompactLayout(layBoxes, layLinks, lo)
+    : kind === "grouped" ? (_ogGroupedLayout(layBoxes, layLinks, lo) || _ogCompactLayout(layBoxes, layLinks, lo))
+    : kind === "auto" ? _ogAutoLayout(layBoxes, layLinks, lo)
+    : _ogTidyMycelium(layBoxes, layLinks, { seed: o.seed, prefer: o.prefer, midNames: o.midNames });
+  if (kind === "given") { const N = layBoxes.map((b) => ({ w: b.w + 16, h: b.h + 12 })); _ogClSeparate(lay.pos, N, 6, 200); } // your layout may let boxes touch
+  const clean = ex || o.cleanUp === false || lay.algo === "tidyMycelium" ? lay.pos : _ogLayoutCleanUp(lay.pos, layBoxes, layLinks, t0, lay.algo === "tree");
   const rr = _ogRouteLinks(clean, boxes, links, ex ? { settle: false, ...(o.route || {}) } : o.route);
   return { pos: rr.pos, routes: rr.routes, paths: _ogRoutePaths(rr.pos, boxes, links, rr.routes, { arrow: o.arrow || 0 }), groups: _ogGroups(boxes.length, links), algo: lay.algo };
 }

@@ -20,6 +20,9 @@
 //      share the same many neighbours.
 //  10. apart: classes with no link sitting inside the main graph move outside its area, with no new problem or overlap,
 //      and the main graph stays where it was.
+//  12. loops: every self-link has a loop that stands at least 12 px clear of its class, runs through no other class, starts and ends
+//      on the class's border, comes back aimed at the class's center (within 55 degrees, 20 on average), and loops of one class
+//      never stand on one another.
 //  11. lab: in the Layout Lab (tools/layout-bench/playback.html), a press on a bend handle reshapes that bend, a press on a
 //      link pulls a new bend into it, a press on a class moves the class, and a press on empty space pans.
 // node tests/check_ontology_layout.mjs            -> "ontology layout clean" or the failures
@@ -372,9 +375,36 @@ function checkOpened(gs, lab) {
   if (!line || !/\.imported/.test(line)) bad.push('the Lab writes its notes on an opened graph (its class names and links) to the storage');
   return bad;
 }
+// 12. loops
+function checkLoops(L) {
+  const bad = [], seen = [];
+  [model(7, 30, 14), model(8, 45, 22)].forEach((m, i) => {
+    const edges = m.edges.map((e) => [...e, 50]);
+    [3, 3, 8, 12, 12, 12, 20].forEach((v) => edges.push([v, v, v % 2 ? 2 : 1, 40]));
+    const d = L.api.draw(m.D, edges, { seed: 1, layout: 'tidyMycelium' }), tips = new Map();
+    edges.forEach(([s, t], k) => {
+      if (s !== t) return;
+      const p = d.paths[k], pts = Array.isArray(p) ? p : p && p.points, c = d.pos[s], hw = m.D[s].w / 2, hh = m.D[s].h / 2, tag = `model ${i}, class ${s}`;
+      if (!pts || pts.length < 4) { bad.push(`${tag}: a self-link without a drawn loop`); return; }
+      const out = (q) => Math.hypot(Math.max(Math.abs(q.x - c.x) - hw, 0), Math.max(Math.abs(q.y - c.y) - hh, 0));
+      const reach = Math.max(...pts.map(out)); if (reach < 12) bad.push(`${tag}: the loop reaches only ${reach.toFixed(0)} px out of the class (12 needed)`);
+      const edge = (q) => Math.abs(Math.max(Math.abs(q.x - c.x) - hw, Math.abs(q.y - c.y) - hh));
+      if (edge(pts[0]) > 1.5 || edge(pts[pts.length - 1]) > 1.5) bad.push(`${tag}: the loop does not start and end on the border`);
+      d.pos.forEach((q, w) => { if (w !== s && pts.some((z) => Math.abs(z.x - q.x) < m.D[w].w / 2 + 2 && Math.abs(z.y - q.y) < m.D[w].h / 2 + 2)) bad.push(`${tag}: the loop runs through class ${w}`); });
+      const A = pts[pts.length - 1], B = pts[pts.length - 2], tx = A.x - B.x, ty = A.y - B.y, ax = c.x - A.x, ay = c.y - A.y;
+      const err = Math.acos(Math.max(-1, Math.min(1, (tx * ax + ty * ay) / ((Math.hypot(tx, ty) * Math.hypot(ax, ay)) || 1)))) * 180 / Math.PI; seen.push(err);
+      if (err > 55) bad.push(`${tag}: the loop comes back aimed ${err.toFixed(0)} degrees away from the class center (55 allowed)`);
+      const tip = pts.reduce((a2, q) => (out(q) > out(a2) ? q : a2), pts[0]), mine = tips.get(s) || [];
+      if (mine.some((q) => Math.hypot(q.x - tip.x, q.y - tip.y) < 14)) bad.push(`${tag}: two loops stand on one another`);
+      mine.push(tip); tips.set(s, mine);
+    });
+  });
+  if (seen.length && seen.reduce((a, b) => a + b, 0) / seen.length > 20) bad.push(`loops come back aimed ${(seen.reduce((a, b) => a + b, 0) / seen.length).toFixed(0)} degrees from the class center on average (20 allowed)`);
+  return bad;
+}
 function runAll(code, lab = labSrc, gs = graphsSrc) {
   const out = { clock: checkClock(code) }, L = load(code);
-  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab);
+  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab);
   return out;
 }
 
@@ -389,7 +419,11 @@ if (process.argv.includes('--self-test')) {
     ['tree', 'the passes after the clean-up ignore the subclass links', code.replace('const level = (v) => !dn ||', 'const level = (v) => true ||')],
     ['tree', 'levels by the shallowest superclass, not the deepest', code.replace('atLeast[k] = Math.max(atLeast[k], level[v] + 1);', 'atLeast[k] = atLeast[k] || level[v] + 1;')],
     ['routes', 'parallel links all on the straight line', code.replace('off: ks.map((_, i) => (i - (ks.length - 1) / 2) * o.sep)', 'off: ks.map(() => 0)')],
-    ['routes', 'self-links left without a loop', code.replace('R[k].loop = [{', 'R[k].nope = [{')],
+    ['routes', 'self-links left without a loop', code.replace('R[k].loop = best.L.loop;', 'R[k].nope = best.L.loop;')],
+    ['loops', 'loops flush against the class', code.replace('loopReach: 25', 'loopReach: 3')],
+    ['loops', 'loops not kept off other classes', code.replace('loopReach: 25', 'loopReach: 200').replace('if (_ogPolyThru(pl, bb, P, N, w, o.pad)) c += o.W.thru;', 'if (false) c += 0;')],
+    ['loops', 'loops leaving straight out, not aimed at the center', code.replace('loopAim: 1,', 'loopAim: 0,').replace('near: 3, aim: 0.05 }', 'near: 3, aim: 0 }')],
+    ['loops', 'two loops of one class on the same place', code.replace('if (!pass && mine.some(', 'if (false && mine.some(').replace('c += _ogPolyCross(pl, PL[f], bb, BB[f])[0] * o.W.cross;', 'c += 0;').replace('if (o.loopNear > 0) {', 'if (false) {')],
     ['routes', 'bends kept even when they make things worse', code.replace('if (r.c < best.c - 0.5) { best = r; bestW = w; }', 'if (r.c > best.c) { best = r; bestW = w; }').replace('if (bestW !== b.way && best.c < c0 - 0.5) {', 'if (bestW !== b.way) {')],
     ['routes', 'the routing checks not counted on the work clock', code.replace('_ogWorkN[2] += 14 * (n + m) + pl.length * 28; _ogWorkN[5]++;', '').replace('_ogClSegX(a, b, cc, d)', '_ogFreeX(a, b, cc, d)').replace('if (_ogClSegBox(ax, ay, bx, by, hw, hh)) return true;', 'if (_ogFreeBox(ax, ay, bx, by, hw, hh)) return true;')
       + '\nfunction _ogFreeX(a, b, c, d) { const w = _ogWorkN[0], r = _ogClSegX(a, b, c, d); _ogWorkN[0] = w; return r; }\nfunction _ogFreeBox(a, b, c, d, e, f) { const w = _ogWorkN[1], r = _ogClSegBox(a, b, c, d, e, f); _ogWorkN[1] = w; return r; }\n'],
@@ -431,6 +465,7 @@ if (process.argv.includes('--self-test')) {
   ];
   let ok = true;
   for (const [check, what, broken] of fixtures) {
+    if (process.env.ONLY && process.env.ONLY !== check) continue; // ONLY=loops node tests/check_ontology_layout.mjs --self-test: one check's fixtures
     if (broken === code || broken === labSrc || broken === graphsSrc) { console.log('FIXTURE NOT APPLIED:', what); ok = false; continue; }
     let res; try { res = check === 'lab' ? checkLab(broken) : check === 'opened' ? (broken.includes('LayoutGraphs') && !broken.includes('<html') ? checkOpened(broken, labSrc) : checkOpened(graphsSrc, broken)) : runAll(broken)[check]; } catch (err) { res = ['threw: ' + err.message]; }
     console.log(res.length ? 'fires' : 'MISSED', '-', check, '-', what);
