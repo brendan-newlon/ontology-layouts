@@ -23,6 +23,8 @@
 //  12. loops: every self-link has a visible loop in every layout, also on crowded classes and with several loops on one class:
 //      at least 12 px out of its class, touching no other class, ends 4 px apart and clear of other links' ends, under 40% covered
 //      by other links, not crossing the class's other loops (tips 8 px apart), arrowhead within 55 degrees of the center (15 on average).
+//  13. names: each link's name has a place (routes[k].label, flat or along its link) that covers no arrowhead (the last 10 px of any
+//      link), no other name and, for the names marked clear, no class; few names lie over a class or on another link's line.
 //  11. lab: in the Layout Lab (tools/layout-bench/playback.html), a press on a bend handle reshapes that bend, a press on a
 //      link pulls a new bend into it, a press on a class moves the class, and a press on empty space pans.
 // node tests/check_ontology_layout.mjs            -> "ontology layout clean" or the failures
@@ -449,10 +451,55 @@ function checkLoops(L) {
   if (seen.length && seen.reduce((a, b) => a + b, 0) / seen.length > 15) bad.push(`loops come back aimed ${(seen.reduce((a, b) => a + b, 0) / seen.length).toFixed(0)} degrees from the class center on average (15 allowed)`);
   return bad;
 }
+// 13. names: link names are placed clear. The library says where to draw each name (routes[k].label: centre, width, height and
+//   the angle of the text, 0 = flat, with labelRotate also along the link). Judged here on the drawn paths, independently of the
+//   library: no name covers the last 10 px of any link before its class (the arrowhead), no two names overlap, a name marked
+//   clear touches no class and no other name, the angle is the one the text is drawn at (0, or between -90 and 90 degrees along
+//   the link), and few names are left over a class or on another link's line (8% and 20% of the links at most).
+// The cases: the captured 26-class model with 49 relationship names (names as wide as the links are long, two to four links
+// between the same classes), two generated models with names 30 to 125 px wide, each flat and along the links.
+const obbRectHit = (o, qx, qy, hw, hh) => { const dx = qx - o.cx, dy = qy - o.cy, ax = Math.abs(o.ux), ay = Math.abs(o.uy);
+  return !(Math.abs(dx * o.ux + dy * o.uy) > o.hw + hw * ax + hh * ay || Math.abs(-dx * o.uy + dy * o.ux) > o.hh + hw * ay + hh * ax || Math.abs(dx) > hw + o.hw * ax + o.hh * ay || Math.abs(dy) > hh + o.hw * ay + o.hh * ax); };
+const obbHit = (a, b) => { const dx = b.cx - a.cx, dy = b.cy - a.cy; for (const [ux, uy] of [[a.ux, a.uy], [-a.uy, a.ux], [b.ux, b.uy], [-b.uy, b.ux]]) { const ra = a.hw * Math.abs(a.ux * ux + a.uy * uy) + a.hh * Math.abs(-a.uy * ux + a.ux * uy), rb = b.hw * Math.abs(b.ux * ux + b.uy * uy) + b.hh * Math.abs(-b.uy * ux + b.ux * uy); if (Math.abs(dx * ux + dy * uy) > ra + rb) return false; } return true; };
+const inObb = (o, x, y) => { const dx = x - o.cx, dy = y - o.cy; return Math.abs(dx * o.ux + dy * o.uy) <= o.hw && Math.abs(-dx * o.uy + dy * o.ux) <= o.hh; };
+function nameViolations(L, D, edges, d, tag, rotate) {
+  const bad = [], m = edges.length, box = d.routes.map((r) => r.label && { cx: r.label.x, cy: r.label.y, ux: Math.cos(r.label.angle), uy: Math.sin(r.label.angle), hw: r.label.w / 2 - 0.5, hh: r.label.h / 2 - 0.5 });
+  const arrow = [], overName = [], over = [], lines = [], lies = []; let names = 0;
+  for (let k = 0; k < m; k++) { const r = d.routes[k], b = box[k]; if (!b) { if (edges[k][3] > 0 && edges[k][0] !== edges[k][1]) bad.push(`${tag}: link ${k} has a name width and no place for the name`); continue; }
+    const a = r.label.angle; if (!rotate && a !== 0) bad.push(`${tag}: link ${k}: the name is turned (${a.toFixed(2)} rad) though names were asked flat`); if (a <= -Math.PI / 2 - 1e-9 || a > Math.PI / 2 + 1e-9) bad.push(`${tag}: link ${k}: text angle ${a.toFixed(2)} rad is upside down`);
+    let onClass = false; D.forEach((c, i) => { if (obbRectHit(b, d.pos[i].x, d.pos[i].y, c.w / 2, c.h / 2)) onClass = true; });
+    let onName = false; for (let j = 0; j < m; j++) if (j !== k && box[j] && obbHit(b, box[j])) { onName = true; if (j > k) overName.push(k); if (r.label.clear && d.routes[j].label.clear) lies.push(k); }
+    if (r.label.clear && onClass) lies.push(k); if (onClass) over.push(k);
+    let onLine = false; for (let j = 0; j < m && !onLine; j++) { if (j === k) continue; const p = d.paths[j].points; for (let i = 0; i < p.length - 1 && !onLine; i++) { const l = Math.hypot(p[i + 1].x - p[i].x, p[i + 1].y - p[i].y), n = Math.max(1, Math.ceil(l / 2)); for (let s = 0; s <= n; s++) if (inObb(b, p[i].x + (p[i + 1].x - p[i].x) * s / n, p[i].y + (p[i + 1].y - p[i].y) * s / n)) { onLine = true; break; } } }
+    if (onLine) lines.push(k); }
+  for (let k = 0; k < m; k++) { const p = d.paths[k].points; let len = 0; for (let i = 1; i < p.length; i++) len += Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
+    let hidden = false; for (let s = Math.max(0, len - 10); s <= len && !hidden; s += 1) { let a = 0, q = null; for (let i = 1; i < p.length; i++) { const l = Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y); if (a + l >= s || i === p.length - 1) { const u = l ? Math.min(1, (s - a) / l) : 0; q = { x: p[i - 1].x + (p[i].x - p[i - 1].x) * u, y: p[i - 1].y + (p[i].y - p[i - 1].y) * u }; break; } a += l; }
+      for (let j = 0; j < m; j++) if (box[j] && q && inObb(box[j], q.x, q.y)) { hidden = true; break; } }
+    if (hidden) arrow.push(k); }
+  if (arrow.length) bad.push(`${tag}: ${arrow.length} of ${m} links have their arrowhead (last 10 px) under a name`);
+  names += overName.length;
+  if (lies.length) bad.push(`${tag}: ${lies.length} names marked clear touch a class or another name`);
+  return { bad, n: edges.filter((e) => e[3] > 0).length, over: over.length, lines: lines.length, names };
+}
+function checkNames(L) {
+  const bad = [], cases = [];
+  { const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/long-names-model.json', import.meta.url), 'utf8')), idx = new Map(fx.nodes.map((n, i) => [n.id, i]));
+    cases.push({ name: 'captured model', D: fx.nodes.map((n) => ({ w: n.w, h: n.h })), edges: fx.edges.map((e) => [idx.get(e.s), idx.get(e.t), e.type === 'subclass' ? 2 : 1, e.nw]), layouts: ['tidyMycelium', 'auto', 'given'] }); }
+  for (const [i, m] of [model(11, 30, 22), model(12, 45, 30)].entries()) { const D = m.D.map((b, j) => ({ w: Math.max(b.w, 110), h: 24 + 6 * (j % 6) })); cases.push({ name: `model ${i}`, D, edges: m.edges.map((e, k) => [...e, 30 + ((k * 37) % 96)]), layouts: ['tidyMycelium', 'auto'] }); }
+  let n = 0, over = 0, lines = 0, onNames = 0; const along = { flat: 0, along: 0 };
+  for (const cs of cases) for (const layout of cs.layouts) for (const rotate of [false, true]) {
+    const o = { seed: 1, layout, midNames: 14, arrow: 0, route: { labelRotate: rotate } }; if (layout === 'given') o.start = cs.D.map((_, i) => ({ x: (i % 6) * 190 + ((i * 37) % 23), y: Math.floor(i / 6) * 110 + ((i * 53) % 29) }));
+    const d = L.api.draw(cs.D, cs.edges, o), r = nameViolations(L, cs.D, cs.edges, d, `${cs.name}, ${layout}, ${rotate ? 'along' : 'flat'}`, rotate); bad.push(...r.bad); n += r.n; over += r.over; lines += r.lines; onNames += r.names; if (layout === 'tidyMycelium' && r.names) bad.push(`${cs.name}, ${layout}: ${r.names} names lie on another name`); along[rotate ? 'along' : 'flat'] += r.lines; }
+  if (onNames > 0.04 * n) bad.push(`${onNames} of ${n} names lie on another name (4% allowed)`);
+  if (over > 0.08 * n) bad.push(`${over} of ${n} names lie over a class (8% allowed)`);
+  if (lines > 0.2 * n) bad.push(`${lines} of ${n} names lie on another link's line (20% allowed)`);
+  if (along.along > 0.9 * along.flat) bad.push(`names along their links lie on other links' lines ${along.along} times, flat names ${along.flat} times (along should be at most 90% of flat)`);
+  return bad;
+}
 function runAll(code, lab = labSrc, gs = graphsSrc) {
   const out = { clock: checkClock(code) }, L = load(code);
-  if (process.env.ONLY) { const one = { loops: checkLoops }[process.env.ONLY]; if (one) return { clock: out.clock, [process.env.ONLY]: one(L) }; } // ONLY=loops: the loop checks alone
-  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab);
+  if (process.env.ONLY) { const one = { loops: checkLoops, names: checkNames }[process.env.ONLY]; if (one) return { clock: out.clock, [process.env.ONLY]: one(L) }; } // ONLY=loops: the loop checks alone
+  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.names = checkNames(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab);
   return out;
 }
 
@@ -476,6 +523,12 @@ if (process.argv.includes('--self-test')) {
     ['loops', 'loops placed without looking at the link ends round the class', once(once(code, 'const it = items.concat(blocks).sort((a, b) => a.s - b.s), g = [];', 'const it = blocks.slice().sort((a, b) => a.s - b.s), g = [];'), 'for (const it of items) { const d = cd(s, it.s); if (d < u + K.endApart - 1e-6) {', 'for (const it of []) { const d = cd(s, it.s); if (d < u + K.endApart - 1e-6) {')],
     ['loops', 'no guard for crowded classes: no nesting, no room, no squeezing', once(once(once(code, 'if (nestIn) {', 'if (false) {'), 'if (items.length || blocks.length) for (const need of', 'if (false) for (const need of'), 'if (sq && sq.w >= 9 &&', 'if (false &&')],
     ['loops', 'loops ignoring the direction of the links beside them, and links running under them', once(once(once(code, ', ...lims(c, a, b) });', ' });'), '{ ...sh, ...lm }', 'sh'), 'covered(c, k) > 0.4', 'covered(c, k) > 9')],
+    ['names', 'names that may cover the arrowheads', once(code, 'if (hit) { cost += 12; return; }', 'if (hit) { cost += 0; return; }')],
+    ['names', 'names that may lie on each other', once(code, 'cost += 8; });', 'cost += 0; });')],
+    ['names', 'names that may lie over classes', once(code, 'N[v].h / 2 + 2)) cost += 10; });', 'N[v].h / 2 + 2)) cost += 0; });')],
+    ['names', 'names marked clear whatever they cover', once(code, 'clear: best.cost - best.c.base < 1.9,', 'clear: true,')],
+    ['names', 'names always flat, though asked along the link', once(code, 'rot = !!o.labelRotate,', 'rot = false,')],
+    ['names', 'no room kept in the layout for names and arrowheads', once(code, 'o.nameRoom == null ? 16 : o.nameRoom', '0')],
     ['loops', 'no room grown for a class with several loops', once(code, '_OG_LOOP.nestReach * Math.min(3, nLoops.get(i) - 1)', '0')],
     ['routes', 'bends kept even when they make things worse', code.replace('if (r.c < best.c - 0.5) { best = r; bestW = w; }', 'if (r.c > best.c) { best = r; bestW = w; }').replace('if (bestW !== b.way && best.c < c0 - 0.5) {', 'if (bestW !== b.way) {')],
     ['routes', 'the routing checks not counted on the work clock', code.replace('_ogWorkN[2] += 14 * (n + m) + pl.length * 28; _ogWorkN[5]++;', '').replace('_ogClSegX(a, b, cc, d)', '_ogFreeX(a, b, cc, d)').replace('if (_ogClSegBox(ax, ay, bx, by, hw, hh)) return true;', 'if (_ogFreeBox(ax, ay, bx, by, hw, hh)) return true;')

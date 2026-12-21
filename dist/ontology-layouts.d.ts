@@ -38,6 +38,10 @@ export interface RouteOptions {
   labels?: boolean;
   /** Names may go beside their link when they would cover something on it (default true). */
   labelSide?: boolean;
+  /** Names may also stand along their link (default false: flat). label.angle is the angle to draw the text at. */
+  labelRotate?: boolean;
+  /** Length in px of the end of every link that no name may cover, so the arrowhead stays visible (default 12). */
+  labelArrow?: number;
   /** Push a class off a link that still runs through it (default true). false keeps every class where it is. */
   settle?: boolean;
   /** Margin in px a link keeps from classes it passes (default 9). */
@@ -73,8 +77,13 @@ export interface Route {
   ports: [Point | null, Point | null] | null;
   /** A self-link's loop: the two points of its outer edge, relative to the class center (the ends are in ports), or null. Where the layout left room, every loop stands at least 12 px out of its class, touches no other class, aims at the class center and is distinct from the class's other loops. */
   loop: Point[] | null;
-  /** Where to draw the link's name (center and size), when names are placed. */
-  label?: { x: number; y: number; w: number; h: number } | null;
+  /**
+   * Where to draw the link's name, when names are placed: the center, the size (w along the text, h across), the angle of the text in
+   * radians (0 = flat; with labelRotate along the link, between -PI/2 and PI/2), clear (false when no place was found where the name
+   * covers no class and no other name: it is then drawn where it covers least, and the arrowhead is still kept clear), at (the place
+   * along the visible link, 0 to 1), side (0 on the link, 1 or -1 beside it) and dx, dy (the center's offset from the middle of the visible link).
+   */
+  label?: { x: number; y: number; w: number; h: number; angle: number; clear: boolean; at: number; side: number; dx: number; dy: number } | null;
 }
 
 export interface Path {
@@ -101,6 +110,8 @@ export interface DrawOptions {
   prefer?: 'fewer-problems' | 'smaller' | 'faster';
   /** With Tidy Mycelium: if you draw each link's name at the middle of the link, the name's height in px (none is made to cover a class or another name). */
   midNames?: number;
+  /** Px added to every name's width for the layout only, room for the arrowhead and a gap (default 16). */
+  nameRoom?: number;
   /** Positions from your own layout, one per box; implies layout 'given'. */
   start?: Point[];
   /** Run the clean-up after the layout (default true; Tidy Mycelium always runs its own). */
