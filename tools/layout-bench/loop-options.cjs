@@ -13,14 +13,13 @@ const bench = process.argv[2] + '/tools/layout-bench/';
 const src = (process.env.HELD ? ['models.js', 'models2.js', 'models3.js', 'models4.js', 'models5.js', 'models6.js'] : ['models.js', 'models2.js', 'models3.js', 'models4.js']).map((f) => fs.readFileSync(bench + f, 'utf8')).join('\n');
 const MODELS = new Function('document', 'window', src + '\nreturn MODELS;')({ getElementById: () => null }, {});
 
-const SHAPES = [{ pen: 0 }, { r: 0.75, w: 3, pen: 0.8 }, { a0: 0.4, pen: 1 }, { a1: 0.4, pen: 1 }, { r: 0.75, a0: 0.4, a1: 0.4, w: 3, pen: 1.5 }];
-const SMART = [{ r: 0.7, w: 4, b: 0.35, pen: 0 }, { r: 0.7, w: 4, b: 0.3, a0: 0.3, pen: 0.4 }, { r: 0.7, w: 4, b: 0.3, a1: 0.3, pen: 0.4 }, { r: 1, w: 0, b: 0, pen: 0.8 }, { r: 0.75, w: 0, b: 0.1, pen: 0.6 }, { r: 0.85, w: 2, b: 0.2, pen: 0.3 }];
+// the options: how the round loop is made (loopRound: bulge, loopSmall: reach of a round loop as a fraction of loopReach), the aim
+// (loopAim 1 = legs along the line from the class center, 0 = straight out) and the search that runs when the closed form is not clean
 const OPTIONS = [
-  { key: 'A', name: 'As you saw it', route: { loopReach: 30, loopShapes: null, loopNear: 0, W: { aim: 0 } } },
-  { key: 'B', name: 'Smaller, rounder, fixed', route: { loopShapes: null, loopReach: 20, loopTilt: 40, loopSplay: 18, loopBulge: 0.35, loopMouth: 20, loopNear: 0, W: { aim: 0 } } },
-  { key: 'C', name: 'Adaptive, may lean', route: { loopReach: 24, loopBulge: 0.25, loopMouth: 20, loopShapes: SHAPES, W: { aim: 0 } } },
-  { key: 'E', name: 'Smart: round first, narrow if crowded', route: { loopReach: 30, loopMouth: 16, loopShapes: SMART } },
-  { key: 'F', name: 'Smart, a size smaller', route: { loopReach: 25, loopMouth: 16, loopShapes: SMART } },
+  { key: 'A', name: 'closed form, local search when not clean (default)', route: {} },
+  { key: 'B', name: 'search along the whole border', route: { loopSearch: 'full' } },
+  { key: 'C', name: 'closed form only', route: { loopSearch: false } },
+  { key: 'D', name: 'round loops (bulge 0.2)', route: { loopRound: 0.2 } },
   { key: 'G', name: 'Library default', route: {} },
 ];
 if (process.env.ONLY) { const keep = process.env.ONLY.split(','); OPTIONS.splice(0, OPTIONS.length, ...OPTIONS.filter((o) => keep.includes(o.key))); }
