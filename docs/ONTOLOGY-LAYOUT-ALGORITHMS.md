@@ -97,7 +97,7 @@ The tidy tree in the library (`_ogTreeLayout`, after Reingold–Tilford, levels 
 - **Keeping an earlier drawing** (`draw(…, { keep, exact })`). After an edit, the old classes keep their positions and only the new ones are placed, round the classes they link to.
 - **Link routing** (`_ogRouteLinks`):
   - parallel and reciprocal links become arcs;
-  - self-links become loops on the most open side;
+  - self-links become loops in the widest free arc of the class's border, sized to the arc and kept visible (see SELF-LOOPS.md);
   - a link still through a class gets one or two bends round it, kept only if the drawing improves;
   - link ends crowding one side of a box are spread along it;
   - link names go on or beside their link where they cover nothing.

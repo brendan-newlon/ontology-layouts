@@ -1624,7 +1624,7 @@ function _ogApart(pos, items, edges) {
 // The layouts place classes; this draws the links between them, on the final positions, without moving any class:
 //   1. parallel links: two or more links between the same two classes (a link and its reverse, or two relationships)
 //      become arcs spread evenly on both sides of the straight line, so none hides another and each name has room;
-//   2. self-links: a loop beside the class, on its emptiest side;
+//   2. self-links: a loop in the widest free arc of the class's border, sized to the arc, kept visible (_ogPlaceLoops);
 //   3. bends: a link that still runs through a class (or, if that pays off, crosses another) gets one or two bends that
 //      take it round the obstacle, kept only when the drawing gets better counting the extra length;
 //   4. ports: at a class with three or more links, link ends that would meet the box closer than portGap px apart are
@@ -1657,8 +1657,10 @@ function _ogRimAt(hw, hh, s) {
   if ((s -= 2 * hw) < 2 * hh) return { x: -hw, y: hh - s, nx: -1, ny: 0 };
   return { x: -hw + (s - 2 * hh), y: -hh, nx: 0, ny: -1 };
 }
-// sh: one of the shapes the placement may try {r: reach factor, a0/a1: aim factor of each leg (so a loop may lean one way),
-// w: px added to the mouth, b: bulge (fraction of reach) that makes the loop rounder, pen: what choosing it costs}
+// sh: the shape {r: reach factor, a0/a1: aim factor of each leg (so a loop may lean one way), w: px added to the mouth,
+// b: bulge (fraction of reach) that makes the loop rounder, l0/l1: the directions (absolute angles) the links beside the
+// loop leave in; the legs stay between them}. Returns the two ports, the two points of the loop's outer edge and how far
+// (degrees) the legs point from straight away from the class center.
 function _ogLoopAt(hw, hh, s, u, reach, o, sh) {
   sh = sh || {}; reach *= sh.r == null ? 1 : sh.r; u += sh.w || 0;
   const a = _ogRimAt(hw, hh, s - u), c = _ogRimAt(hw, hh, s), b = _ogRimAt(hw, hh, s + u); // the middle one counts as much as the ends: on a short side the ends lie on the sides above and below

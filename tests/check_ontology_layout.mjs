@@ -20,9 +20,9 @@
 //      share the same many neighbours.
 //  10. apart: classes with no link sitting inside the main graph move outside its area, with no new problem or overlap,
 //      and the main graph stays where it was.
-//  12. loops: every self-link has a loop that stands at least 12 px clear of its class, runs through no other class, starts and ends
-//      on the class's border, comes back aimed at the class's center (within 55 degrees, 20 on average), and loops of one class
-//      never stand on one another.
+//  12. loops: every self-link has a visible loop in every layout, also on crowded classes and with several loops on one class:
+//      at least 12 px out of its class, touching no other class, ends 4 px apart and clear of other links' ends, under 40% covered
+//      by other links, not crossing the class's other loops (tips 8 px apart), arrowhead within 55 degrees of the center (15 on average).
 //  11. lab: in the Layout Lab (tools/layout-bench/playback.html), a press on a bend handle reshapes that bend, a press on a
 //      link pulls a new bend into it, a press on a class moves the class, and a press on empty space pans.
 // node tests/check_ontology_layout.mjs            -> "ontology layout clean" or the failures

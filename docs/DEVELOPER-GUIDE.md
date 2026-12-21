@@ -112,7 +112,7 @@ Your styling, selection, menus, data and the rest of your rendering stay as they
 | `seed` | `1` | Random seed. Another seed gives another drawing of similar quality, for example for a "try another layout" button. |
 | `arrow` | `0` | Paths stop this many px short of the target so an arrowhead fits. `tip` and `angle` give its point and direction. |
 | `route` | see below | Options for the link drawing. |
-| `loopRoom` | `36` | Px kept free round a node with a link to itself, on every side, so its loop fits. `0`: none. See [Self-links](#self-links). |
+| `loopRoom` | `36` | Px kept free round a node with a link to itself, on every side, so its loop fits, plus 11 for each further loop of that node (up to three more). `0`: none. See [Self-links](#self-links). |
 | `keep`, `exact` | none | Keep an earlier drawing (see the table above). |
 
 **Curved or straight links.** These are `route` options:
@@ -129,15 +129,23 @@ Your styling, selection, menus, data and the rest of your rendering stay as they
 | `labelSide` | `true` | A name may sit beside its link when it would cover something on it. |
 | `settle` | `true` | Push a node off a link that still runs through it. `false`: no node moves, for drawings arranged by hand. |
 | `pad` | `9` | Margin in px a link keeps from the nodes it passes. |
-| `loopReach` | `25` | How far, in px, a self-link's loop stands out of its node (the shapes below scale it). |
-| `loopShapes` | six shapes | The shapes a loop may take at each place round the node: `{ r, w, b, a0, a1, pen }` (reach factor, extra mouth width, bulge, aim factor of each leg, cost). The cheapest wins. `[]` or `null` gives the one narrow shape. |
-| `loopAim`, `loopTilt`, `loopSplay` | `1`, `55`, `12` | Aim of a loop's legs at the node center (0 = straight out), the most a leg may lean from straight out (degrees), and the least angle between the two legs (degrees). |
-| `loopMouth`, `loopBulge` | `16`, `0` | Widest half-gap between a loop's two ends (px), and extra roundness (fraction of reach). |
-| `loopNear` | `12` | A loop is charged for another link closer than this (px) beside it. `0`: off. |
+| `loopReach` | `25` | How far, in px, a self-link's loop stands out of its node. A small round loop in a wide free arc uses `loopSmall` of it; a loop in a tight arc is narrow and uses all of it. |
+| `loopSmall` | `0.7` | Reach of a round loop in a wide free arc, as a fraction of `loopReach`. |
+| `loopMouth` | `16` | Widest half-gap between a loop's two ends (px; at most 0.6 of the node's short side). |
+| `loopAim`, `loopTilt`, `loopSplay` | `1`, `55`, `12` | Aim of a loop's legs at the node center (0 = straight out), the most a leg may lean from straight out (degrees), and the least half-angle between the two legs (degrees). |
+| `loopBulge`, `loopRound` | `0`, `0` | Extra roundness (fraction of reach), for every loop and for round loops in wide arcs. Each point of roundness costs aim: the arrowhead no longer points at the center. |
+| `loopNear`, `loopClean` | `12`, `1.5` | A loop is ranked down for another link closer than `loopNear` px beside it; the closed-form loop is kept without a search when its ranking penalty is under `loopClean`. |
+| `loopSearch` | `'local'` | What runs when the closed-form loop is not clean enough: `'local'` tries more shapes and places round the widest arcs, `'full'` tries places all along the border, `false` does nothing more. |
 
 ### Self-links
 
-A link from a node to itself is laid out as part of the node: the placement keeps `loopRoom` px free all round it. The routing then places the loop last, once every other link is where it will be drawn. It tries about 16 to 60 places round the node's border and, at each, the shapes in `loopShapes`, and keeps the cheapest: crossings, nodes touched, links running close beside it, link ends at its mouth, and an arrowhead pointing away from the node center. Several loops on one node never share a place. Each loop is `routes[k].loop` (the two points of its outer edge) and `routes[k].ports` (where it meets the border), drawn as a smooth curve through ports and loop points; `draw()` returns it in `paths`.
+A link from a node to itself is laid out as part of the node: the placement keeps `loopRoom` px free all round it. The routing then places the loop last, once every other link is where it will be drawn, by a closed form. It collects where the node's other links meet its border, finds the widest free arc between two of them, puts the loop in the middle of it and sizes it to the arc: small and round in a wide arc, narrow and taller in a tight one. The loop's legs aim at the node center, kept between the directions of the two links beside it so it crosses neither. That is three candidates, judged once each. Only when none of them is clean does a short search run, and only when no arc is wide enough does the guard take over (below). Time: about 0.2 to 0.5 ms a loop at 160 to 510 nodes and 1.3 to 1.6 ms at 1,217, against 4 to 17 ms for the earlier search over every place and shape (numbers and method in SELF-LOOPS.md).
+
+Several loops on one node take the widest arcs in turn, each in the middle of what is left; when no free arc is left they stand one outside the other (nested, 6 px wider and 11 px taller each), and the node's reserved room grows by 11 px for each further loop.
+
+**Every loop is visible, in every layout.** After placing a loop the routing checks it: it stands at least 12 px out of its node; it touches no other node (2 px); its two ends lie at least 4 px apart and at least 2 px from every other link's end on the border (3 px from another loop's); it is not covered by another link (under 40% of its length within 1.5 px of one); it does not cross another loop of the node (one inside the other is fine) and its tip is 8 px from theirs; and its arrowhead points within 55 degrees of the node center (about 6 degrees on average). A loop that fails goes down the guard: it nests round the node's loops, then the neighboring link ends (and loops) are slid along the border to open an arc, then it squeezes into the widest arc as a narrow loop, and last it stands where the fewest ends lie under its mouth. The least-violating candidate stays; `stats.loopsBad` counts the loops that still break a rule. Beyond what the border holds (more link ends than about one per 3 px, for example 48 links on a 60 x 22 box) the loops stay distinct, reach out and aim at the center, but may share a point with a link end. An exact `keep` of a crowded drawing cannot make room: the loop takes the freest side.
+
+Each loop is `routes[k].loop` (the two points of its outer edge) and `routes[k].ports` (where it meets the border), drawn as a smooth curve through ports and loop points; `draw()` returns it in `paths`, ports first and last. The first and last segments follow the legs' directions, so an app that draws the loop as a symmetric Bezier curve can derive it from the path's end tangents and its tip.
 
 ### What to expect
 
