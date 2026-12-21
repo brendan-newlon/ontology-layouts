@@ -29,7 +29,7 @@ function show(page, query, anchor) {
   if (!f || (query && f.dataset.q !== query)) {
     if (!f) { f = document.createElement('iframe'); f.title = PAGES[page].name; frames[page] = f; document.body.appendChild(f); }
     f.dataset.q = query || ''; f.src = PAGES[page].src + (query || '') + (anchor ? '#' + anchor : '');
-  } else if (anchor) { try { const el = f.contentDocument.getElementById(anchor); if (el) el.scrollIntoView(); else f.src = PAGES[page].src + (query || '') + '#' + anchor; } catch (e) {} }
+  } else if (anchor) { try { const el = f.contentDocument.getElementById(anchor); if (el) { if (el.tagName === 'DETAILS') el.open = true; el.scrollIntoView(); } else f.src = PAGES[page].src + (query || '') + '#' + anchor; } catch (e) {} }
   Object.values(frames).forEach((x) => x.classList.toggle('on', x === f));
   document.title = (page === 'intro' ? '' : PAGES[page].name + ' · ') + 'Ontology Layouts';
   const want = '#' + page + (anchor ? ':' + anchor : '') + (query || '');

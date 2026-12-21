@@ -186,7 +186,7 @@ const m = L.routeMetrics(r.pos, boxes, links, r.routes); // { cross, thru, sharp
 - **Disconnected parts and lone nodes** are placed apart from the main graph, out of its way.
 - **One node, or none,** returns at once.
 - **Labels inside nodes:** measure them with your font. The benchmarks used 6.6 px per character plus 10 px, 20 px high, but your box is what counts.
-- **Try it before you integrate.** In the Lab, open your ontology as a Turtle file (File, then Open a Turtle file). Switch Nodes to Circles to see your style, and export the drawing as SVG, PNG, JSON (positions, sizes and paths) or GraphML. The Playback shows each step's share of the time and lets you switch steps off.
+- **Try it before you integrate.** In the [Lab](https://brendan-newlon.github.io/ontology-layouts/#lab), open your ontology as a Turtle file (File, then Open a Turtle file). Switch Nodes to Circles to see your style, and export the drawing as SVG, PNG, JSON (positions, sizes and paths) or GraphML. The Playback, in the same page, shows each step's share of the time and lets you switch steps off.
 - **Questions and changes:** the code is `src/ontology-layouts.js`. Its comments explain each step, and `tests/check_ontology_layout.mjs` checks the public entry points, including every `draw` option. Run `node tools/build_dist.mjs` after changing the source.
 <!--/tab-->
 
