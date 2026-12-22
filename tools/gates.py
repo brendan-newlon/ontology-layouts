@@ -12,7 +12,7 @@ tools/gates.json says what the project runs:
    "sensitive": "password|token|innerHTML"}
 code       paths that need the commands (a change to other files is only scanned for secrets)
 scan_secrets  false only for a private repository that keeps live values on purpose
-sensitive  added lines that need a recorded review before they reach the trunk
+sensitive  added or removed lines that need a recorded review before they reach the trunk (a change to the gates always does)
 """
 import json
 import os
@@ -25,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ZERO = re.compile(r"^0+$")
+GUARDS = re.compile(r"^(?:tools/gates\.(?:py|json)|\.githooks/)")   # a change to these can switch the rest off
 SECRETS = [
     ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     ("cloud access key", r"\bAKIA[0-9A-Z]{16}\b"),
@@ -62,6 +63,22 @@ def added(diff):
             yield name, line[1:]
 
 
+def sensitive(cfg, diff):
+    """The change touches a delicate place, by adding or taking away a line, or the gates themselves."""
+    code, rx = re.compile(cfg.get("code", ".")), cfg.get("sensitive")
+    old = new = ""
+    for line in diff.splitlines():
+        if line.startswith("--- "):
+            old = line[6:]
+        elif line.startswith("+++ "):
+            new = line[6:]
+            if GUARDS.search(old) or GUARDS.search(new):
+                return True
+        elif rx and line[:1] in "+-" and len(line) < 100_000 and (code.search(new) or code.search(old)) and re.search(rx, line[1:], re.I):
+            return True
+    return False
+
+
 def secret_hits(diff):
     return [f"{n}: looks like a {what}" for n, line in added(diff) for what, rx in SECRETS if re.search(rx, line)]
 
@@ -77,13 +94,13 @@ def run(commands):
     return bad
 
 
-def reviewed(base, tip):
-    """A review was recorded, in any worktree, for a commit that is part of what is coming in."""
+def reviewed(cfg, base, tip):
+    """A review was recorded, in any worktree, for a commit that is part of what is coming in, and nothing sensitive changed after it."""
     for line in git("worktree", "list", "--porcelain").splitlines():
         f = Path(line[9:]) / "_temp" / "review.json" if line.startswith("worktree ") else None
         if f and f.exists():
             head = json.loads(f.read_text(encoding="utf-8")).get("head", "")
-            if ancestor(head, tip) and not ancestor(head, base):
+            if ancestor(head, tip) and not ancestor(head, base) and not sensitive(cfg, git("diff", "-U0", head, tip)):
                 return True
     return False
 
@@ -91,16 +108,17 @@ def reviewed(base, tip):
 def judge(cfg, base, tip, diff, stage):
     bad = secret_hits(diff) if cfg.get("scan_secrets", True) else []
     code = re.compile(cfg.get("code", "."))
+    if stage == "merge" and sensitive(cfg, diff) and not reviewed(cfg, base, tip):
+        bad.append('a sensitive change with no recorded review of its latest version: have it reviewed, then python tools/gates.py --record-review "..."')
     if not any(code.search(n) for n in re.findall(r"^(?:\+\+\+ b|--- a)/(.*)$", diff, re.M)):
         return bad
-    if stage == "merge" and cfg.get("sensitive") and not reviewed(base, tip) and any(code.search(n) and re.search(cfg["sensitive"], l, re.I) for n, l in added(diff)):
-        bad.append('a sensitive change with no recorded review: have it reviewed, then python tools/gates.py --record-review "..."')
     return bad + run(cfg.get("commit", []) + (cfg.get("merge", []) if stage == "merge" else []))
 
 
 def incoming():
     f = Path(git("rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD").strip())
-    named = [k[8:] for k in os.environ if re.fullmatch(r"GITHEAD_[0-9a-f]{40}", k)]
+    # During the hook MERGE_HEAD may not be written yet; git names the commit in the environment, which Windows hands over in capitals.
+    named = [k[8:].lower() for k in os.environ if re.fullmatch(r"GITHEAD_[0-9a-f]{40}", k, re.I)]
     return f.read_text().split()[0] if f.exists() else named[0] if named else "HEAD"
 
 
@@ -122,12 +140,19 @@ def main():
     trunk = cfg.get("trunk", "main")
     if a in ("--commit", "--merge"):
         on_trunk = git("symbolic-ref", "--short", "-q", "HEAD", check=False).strip() == trunk
-        bad = judge(cfg, "HEAD", incoming(), git("diff", "--cached", "-U0"), "merge" if a == "--merge" and on_trunk else "commit")
+        tip = incoming()   # "git commit" also finishes a merge that a hook stopped: on the trunk that is still the merge gate
+        bad = judge(cfg, "HEAD", tip, git("diff", "--cached", "-U0"), "merge" if on_trunk and (a == "--merge" or tip != "HEAD") else "commit")
     elif a == "--push":
         bad = []
         for line in sys.stdin.read().splitlines():
             p = line.split()
-            if len(p) != 4 or p[2] != f"refs/heads/{trunk}" or ZERO.match(p[1]) or ZERO.match(p[3]):
+            if len(p) != 4 or ZERO.match(p[1]):
+                continue
+            if p[2] != f"refs/heads/{trunk}":   # any other branch leaves this computer too: no secrets in it
+                if cfg.get("scan_secrets", True):
+                    bad += secret_hits(git("log", "-p", "-U0", "--format=", p[1], "--not", "--remotes"))
+                continue
+            if ZERO.match(p[3]):
                 continue
             if git("cat-file", "-t", p[3], check=False).strip() != "commit":
                 bad.append("the remote trunk is not known here: git fetch first")
@@ -182,6 +207,16 @@ def self_test():
         expect("an older review does not count", len(judge(cfg(), two, three, diff(two, three), "merge")) == 1)
         (ROOT / "_temp" / "review.json").write_text(json.dumps({"head": three}))
         expect("a recorded review is accepted", judge(cfg(), two, three, diff(two, three), "merge") == [])
+        later = commit("src/a.txt", "el.innerHTML = c\n")
+        expect("a sensitive change after the review needs a new one", len(judge(cfg(), two, later, diff(two, later), "merge")) == 1)
+        gone = commit("src/a.txt", "plain\n")
+        expect("taking a sensitive line away needs a review too", len(judge(cfg(), later, gone, diff(later, gone), "merge")) == 1)
+        (ROOT / "tools").mkdir()
+        guard = commit("tools/gates.py", "x\n")
+        expect("a change to the gates needs a review", len(judge(cfg(), gone, guard, diff(gone, guard), "merge")) == 1)
+        os.environ["GITHEAD_" + "AB12" * 10] = "x"
+        expect("the incoming commit is found in capitals too", incoming() == "ab12" * 10)
+        del os.environ["GITHEAD_" + "AB12" * 10]
         expect("a secret is stopped in any file", len(judge(cfg(), three, four, diff(three, four), "commit")) == 1)
         expect("a repository may keep live values on purpose", judge(cfg(scan_secrets=False), three, four, diff(three, four), "commit") == [])
         expect("a change outside the code runs nothing", judge(cfg(commit=[no]), four, five, diff(four, five), "merge") == [])
