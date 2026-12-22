@@ -64,8 +64,8 @@ d.pos.forEach((p, i) => drawNode(i, p.x, p.y));           // center of node i
 d.paths.forEach((p, k) => {
   drawPolyline(p.points);                                  // from border to border, curved where the routing bent it
   drawArrowhead(p.tip, p.angle);                           // only when you asked for arrow > 0
-  const name = d.routes[k].label;                          // { x, y, w, h }: where to center the link's name
-  if (name) drawText(linkName[k], name.x, name.y);
+  const name = d.routes[k].label;                          // { x, y, w, h, angle }: where to center the link's name, and at what angle
+  if (name) drawText(linkName[k], name.x, name.y, name.angle);
 });
 ```
 
@@ -105,6 +105,9 @@ Your styling, selection, menus, data and the rest of your rendering stay as they
 |---|---|---|
 | `layout` | `'tidyMycelium'` | Tidy Mycelium: the core in closely linked groups, the parts hanging off it in the open space round them, the clean-up, then the empty space taken in. `'given'`: your positions, see `start`. The earlier layouts (`'auto'`, `'compact'`, `'grouped'`, `'tree'`) are described under [Best Read and the earlier layouts](#best-read-and-the-earlier-layouts). |
 | `prefer` | `'fewer-problems'` | What matters most to you. `'fewer-problems'`: the fewest crossed links and links through nodes. `'smaller'`: drawings about a quarter smaller, with about 9% more problems. `'faster'`: about 40% less time, with about 6% more problems and drawings about a quarter larger. See [What to expect](#what-to-expect). |
+| `nameRoom` | `16` | Px added to every name's width for the placement only, so a link is long enough for its name, the arrowhead and a gap. `0`: the width as given. |
+| `fitNames` | `false` | Stretch the drawing (every distance between classes, by one factor; classes and text keep their size) by the least factor that gives every name room on the visible part of its link beside the arrowhead. `draw()` then returns `fit: { scale, wanted, short }`. It costs area: on 17 test drawings with a name of 6 to 23 letters on every link, a factor of 1.4 took names over a class from 22 to 1 and names on another link's line from 42 to 3, in drawings 1.8 times as large; it is not needed where the layout already has room (`docs/LINK-NAMES.md`). |
+| `fitMax` | `1.6` | The most `fitNames` stretches. Names still too long after that are counted in `fit.short` and have `label.clear: false`. |
 | `midNames` | none | If your app draws each link's name at the middle of the link (instead of where the routing places it), the name's height in px. The last step, which takes in the empty space, then never makes a name cover a node or another name. Give each link its `nameWidth` too: the layout leaves that much room along the link. Links between the same two nodes share one middle, so their names would lie on each other: place every name with `nameSpots(pos, boxes, links, { midNames })` (below), never at a bare midpoint. |
 | `start` | none | Your own positions, one `{x, y}` per box. Implies `layout: 'given'`: overlaps are removed, then the clean-up and the routing run. |
 | `cleanUp` | `true` | `false` skips the clean-up after your own positions (`start`) or a kept drawing (`keep`). Tidy Mycelium always runs its own clean-up. |
@@ -112,6 +115,7 @@ Your styling, selection, menus, data and the rest of your rendering stay as they
 | `seed` | `1` | Random seed. Another seed gives another drawing of similar quality, for example for a "try another layout" button. |
 | `arrow` | `0` | Paths stop this many px short of the target so an arrowhead fits. `tip` and `angle` give its point and direction. |
 | `route` | see below | Options for the link drawing. |
+| `loopRoom` | `36` | Px kept free round a node with a link to itself, on every side, so its loop fits, plus 11 for each further loop of that node (up to three more). `0`: none. See [Self-links](#self-links). |
 | `keep`, `exact` | none | Keep an earlier drawing (see the table above). |
 
 **Curved or straight links.** These are `route` options:
@@ -126,8 +130,39 @@ Your styling, selection, menus, data and the rest of your rendering stay as they
 | `ports` | `3` | At nodes with at least this many links, spread the link ends along the box sides. Use `0` for circles, so links meet the center. |
 | `labels` | `true` | Place link names (needs `nameWidth` on the links). |
 | `labelSide` | `true` | A name may sit beside its link when it would cover something on it. |
+| `labelRotate` | `false` | Names may also stand along their link (text drawn along the link, as most graph browsers do with `autorotate`): `label.angle` is then the text's angle in radians, between -π/2 and π/2, and `label.w` runs along it. `false`: names are flat (`angle` 0). Set it to `true` if you draw names along their links. |
+| `labelArrow` | `12` | Length in px of the end of every link that no name may cover, so the arrowhead stays visible. |
 | `settle` | `true` | Push a node off a link that still runs through it. `false`: no node moves, for drawings arranged by hand. |
 | `pad` | `9` | Margin in px a link keeps from the nodes it passes. |
+| `loopReach` | `25` | How far, in px, a self-link's loop stands out of its node. A small round loop in a wide free arc uses `loopSmall` of it; a loop in a tight arc is narrow and uses all of it. |
+| `loopSmall` | `0.7` | Reach of a round loop in a wide free arc, as a fraction of `loopReach`. |
+| `loopMouth` | `16` | Widest half-gap between a loop's two ends (px; at most 0.6 of the node's short side). |
+| `loopAim`, `loopTilt`, `loopSplay` | `1`, `55`, `12` | Aim of a loop's legs at the node center (0 = straight out), the most a leg may lean from straight out (degrees), and the least half-angle between the two legs (degrees). |
+| `loopBulge`, `loopRound` | `0`, `0` | Extra roundness (fraction of reach), for every loop and for round loops in wide arcs. Each point of roundness costs aim: the arrowhead no longer points at the center. |
+| `loopNear`, `loopClean` | `12`, `1.5` | A loop is ranked down for another link closer than `loopNear` px beside it; the closed-form loop is kept without a search when its ranking penalty is under `loopClean`. |
+| `loopSearch` | `'local'` | What runs when the closed-form loop is not clean enough: `'local'` tries more shapes and places round the widest arcs, `'full'` tries places all along the border, `false` does nothing more. |
+
+### Self-links
+
+A link from a node to itself is laid out as part of the node: the placement keeps `loopRoom` px free all round it. The routing then places the loop last, once every other link is where it will be drawn, by a closed form. It collects where the node's other links meet its border, finds the widest free arc between two of them, puts the loop in the middle of it and sizes it to the arc: small and round in a wide arc, narrow and taller in a tight one. The loop's legs aim at the node center, kept between the directions of the two links beside it so it crosses neither. That is three candidates, judged once each. Only when none of them is clean does a short search run, and only when no arc is wide enough does the guard take over (below). Time: about 0.2 to 0.5 ms a loop at 160 to 510 nodes and 1.3 to 1.6 ms at 1,217, against 4 to 17 ms for the earlier search over every place and shape (numbers and method in SELF-LOOPS.md).
+
+Several loops on one node take the widest arcs in turn, each in the middle of what is left; when no free arc is left they stand one outside the other (nested, 6 px wider and 11 px taller each), and the node's reserved room grows by 11 px for each further loop.
+
+**Every loop is visible, in every layout.** After placing a loop the routing checks it: it stands at least 12 px out of its node; it touches no other node (2 px); its two ends lie at least 4 px apart and at least 2 px from every other link's end on the border (3 px from another loop's); it is not covered by another link (under 40% of its length within 1.5 px of one); it does not cross another loop of the node (one inside the other is fine) and its tip is 8 px from theirs; and its arrowhead points within 55 degrees of the node center (about 6 degrees on average). A loop that fails goes down the guard: it nests round the node's loops, then the neighboring link ends (and loops) are slid along the border to open an arc, then it squeezes into the widest arc as a narrow loop, and last it stands where the fewest ends lie under its mouth. The least-violating candidate stays; `stats.loopsBad` counts the loops that still break a rule. Beyond what the border holds (more link ends than about one per 3 px, for example 48 links on a 60 x 22 box) the loops stay distinct, reach out and aim at the center, but may share a point with a link end. An exact `keep` of a crowded drawing cannot make room: the loop takes the freest side.
+
+Each loop is `routes[k].loop` (the two points of its outer edge) and `routes[k].ports` (where it meets the border), drawn as a smooth curve through ports and loop points; `draw()` returns it in `paths`, ports first and last. The first and last segments follow the legs' directions, so an app that draws the loop as a symmetric Bezier curve can derive it from the path's end tangents and its tip.
+
+### Link names
+
+Pass each link's name width as `nameWidth` (measure the text with the font you draw it in) and draw each name at `routes[k].label`: `{ x, y, w, h, angle }` is the center of the name, its size (`w` along the text) and the angle of the text in radians. The routing chooses the place: on the link when it fits there, or beside it. A name never covers the last 12 px of any link (`labelArrow`), so the arrowhead stays visible, and it is placed where it covers no node and no other name, and as few links as possible. Draw the name's background no larger than `w` x `h`; a name drawn at the middle of its link instead, on an opaque background, hides whatever lies there, including other links' arrowheads.
+
+If you draw names along their links (the text turned to follow the link), pass `route: { labelRotate: true }`: names may then stand along the link, and `label.angle` says how to turn the text (between -90 and 90 degrees, so it is never upside down). `label.dx` and `label.dy` are the offset of the name's center from the middle of the visible link, for a drawing library that places a name from the middle of its link (a text offset in x and y). `label.clear` is `false` for the few names (about 3 in 100 in the tests) that fit nowhere because their link is shorter than the name: draw those smaller or shortened, or let them stand where they are; the arrowhead is still kept clear.
+
+The layout keeps room for names: each name's width counts `nameRoom` (16) px wider when classes are placed, room for the arrowhead and a gap, so a link is not drawn shorter than its name. `midNames` stays what it was: the last step, which takes in empty space, never makes a name at the middle of its link cover a node or another name.
+
+The name of a self-link stands beyond the tip of its loop (flat, or along the class's border), never on the loop itself.
+
+Measured on 17 test drawings with names up to 130 px wide (1,105 links) in `docs/LINK-NAMES.md`, with the cost of `fitNames`.
 
 ### What to expect
 

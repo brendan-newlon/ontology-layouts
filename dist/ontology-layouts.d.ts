@@ -38,10 +38,36 @@ export interface RouteOptions {
   labels?: boolean;
   /** Names may go beside their link when they would cover something on it (default true). */
   labelSide?: boolean;
+  /** Names may also stand along their link (default false: flat). label.angle is the angle to draw the text at. */
+  labelRotate?: boolean;
+  /** Length in px of the end of every link that no name may cover, so the arrowhead stays visible (default 12). */
+  labelArrow?: number;
   /** Push a class off a link that still runs through it (default true). false keeps every class where it is. */
   settle?: boolean;
   /** Margin in px a link keeps from classes it passes (default 9). */
   pad?: number;
+  /** How far a self-link's loop stands out of its class, in px (default 25). A small round loop in a wide free arc uses loopSmall of it. */
+  loopReach?: number;
+  /** Reach of a round loop in a wide free arc, as a fraction of loopReach (default 0.7); a loop in a tight arc is narrow and uses all of loopReach. */
+  loopSmall?: number;
+  /** Widest half-gap between a loop's two ends in px (default 16; at most 0.6 of the class's short side). */
+  loopMouth?: number;
+  /** Extra roundness of a loop, as a fraction of its reach (default 0; the arrowhead then points a little away from the class center). */
+  loopBulge?: number;
+  /** How much a round loop in a wide arc is rounded further (default 0). */
+  loopRound?: number;
+  /** Aim of a loop's legs at the class center (default 1; 0 = straight out). */
+  loopAim?: number;
+  /** Most a loop's leg may lean from straight out, in degrees (default 55). */
+  loopTilt?: number;
+  /** Least angle between a loop's legs, in degrees (default 12 each side of the middle). */
+  loopSplay?: number;
+  /** A loop is ranked down for a link running closer than this beside it, in px (default 12; 0 = off). */
+  loopNear?: number;
+  /** A loop in the middle of the widest arc is kept without a search when its ranking penalty is under this (default 1.5). */
+  loopClean?: number;
+  /** What runs when the closed-form loop is not clean: 'local' (default: more shapes and places round the widest arcs), 'full' (all along the border) or false (nothing). */
+  loopSearch?: 'local' | 'full' | false;
 }
 
 export interface Route {
@@ -49,10 +75,15 @@ export interface Route {
   bends: { t: number; d: number }[];
   /** Offsets of the two link ends from the class centers, or null. */
   ports: [Point | null, Point | null] | null;
-  /** A self-link's loop, as points relative to the class center, or null. */
+  /** A self-link's loop: the two points of its outer edge, relative to the class center (the ends are in ports), or null. Where the layout left room, every loop stands at least 12 px out of its class, touches no other class, aims at the class center and is distinct from the class's other loops. */
   loop: Point[] | null;
-  /** Where to draw the link's name (center and size), when names are placed. */
-  label?: { x: number; y: number; w: number; h: number } | null;
+  /**
+   * Where to draw the link's name, when names are placed: the center, the size (w along the text, h across), the angle of the text in
+   * radians (0 = flat; with labelRotate along the link, between -PI/2 and PI/2), clear (false when no place was found where the name
+   * covers no class and no other name: it is then drawn where it covers least, and the arrowhead is still kept clear), at (the place
+   * along the visible link, 0 to 1), side (0 on the link, 1 or -1 beside it) and dx, dy (the center's offset from the middle of the visible link).
+   */
+  label?: { x: number; y: number; w: number; h: number; angle: number; clear: boolean; at: number; side: number; dx: number; dy: number } | null;
 }
 
 export interface Path {
@@ -79,6 +110,16 @@ export interface DrawOptions {
   prefer?: 'fewer-problems' | 'smaller' | 'faster';
   /** With Tidy Mycelium: if you draw each link's name at the middle of the link, the name's height in px (none is made to cover a class or another name). */
   midNames?: number;
+  /** Px added to every name's width for the layout only, room for the arrowhead and a gap (default 16). */
+  nameRoom?: number;
+  /**
+   * Stretch the drawing (every distance between classes by one factor; classes and text keep their size) by the least factor that
+   * gives every link's name room on the visible part of its link beside the arrowhead (default false). The result carries `fit`.
+   * It costs drawing area: about 1.8 times with every link named by 6 to 23 letters and a factor of 1.4.
+   */
+  fitNames?: boolean;
+  /** The most fitNames stretches (default 1.6); names still too long are counted in fit.short and have label.clear false. */
+  fitMax?: number;
   /** Positions from your own layout, one per box; implies layout 'given'. */
   start?: Point[];
   /** Run the clean-up after the layout (default true; Tidy Mycelium always runs its own). */
@@ -97,6 +138,8 @@ export interface DrawOptions {
   keep?: (Point | null)[];
   /** With keep: no old class moves at all (no clean-up; the routing moves no class). */
   exact?: boolean;
+  /** Px kept free round a class with a self-link, on every side, so its loop fits (default 36, plus 11 for each further loop of the class, up to three more; 0 = none). */
+  loopRoom?: number;
 }
 
 export interface Drawing {
@@ -109,6 +152,8 @@ export interface Drawing {
   groups: number[];
   /** Which layout drew it: 'tidyMycelium', 'compact', 'grouped', 'tree', 'given', 'keep' or 'single'. */
   algo: string;
+  /** With fitNames: the factor the drawing was stretched by, the factor the names asked for before the cap, and the links still too short at that factor. */
+  fit?: { scale: number; wanted: number; short: number };
 }
 
 export interface Measures {

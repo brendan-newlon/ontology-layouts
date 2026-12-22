@@ -45,7 +45,7 @@ Examples of this path, from words to methods:
 | "Don't fence me in" | A one-link class whose link crosses something moves to the most open spot round its neighbor (`_ogLeafSwap`) |
 | "Push the class off the line, it's in the way" | Classes pushed sideways off a link that runs through them, on straight links and on the drawn curves |
 | "That chain sprawls into empty canvas; fold it up or down" and "these groups could sit closer, the middle is empty" | Pull-in: parts hanging by one link turn or draw in round the class they hang from, and whole groups slide toward the middle, kept only if the drawing gets smaller with no more problems (`_ogPullIn`) |
-| "The loop should go where nothing is" | Self-link loops placed on the most open of 12 places round the class |
+| "The loop should go where nothing is" | Self-link loops placed in the widest free arc of the class's border, sized to the arc, and kept visible on crowded classes (`_ogPlaceLoops`) |
 
 ## The contract, for adapting it
 **1. The algorithm reports its steps.** Give the algorithm one global recorder that is `null` in normal use, so recording costs nothing when off:

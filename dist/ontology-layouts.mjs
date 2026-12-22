@@ -26,7 +26,7 @@ function _ogWorkMs() { let s = 0; for (let i = 0; i < 7; i++) s += _ogWorkN[i] *
 function _ogSetTimeLimit(ms) { const prev = 1500 * _ogClk.scale; _ogClk.scale = Math.max(0.05, (+ms || 1000) / 1500); return prev; }
 function _ogNow() {
   const v = _ogWorkMs(); if (!_ogClk.depth || _OG_TUNE.noWall) return v; // noWall: experiments only, drawings independent of this computer's load
-  const w = _ogClk.v0 + (performance.now() - _ogClk.w0) / (_OG_WALL_CAP * _ogClk.scale); return w > v ? w : v;
+  const w = _ogClk.v0 + (performance.now() - _ogClk.w0) / ((_OG_TUNE.wallCap || _OG_WALL_CAP) * _ogClk.scale); return w > v ? w : v;
 }
 // Runs fn as one timed run (nested calls join the outer run); afterwards the clock never runs backwards.
 function _ogClocked(fn) {
@@ -1620,7 +1620,7 @@ function _ogApart(pos, items, edges) {
 // The layouts place classes; this draws the links between them, on the final positions, without moving any class:
 //   1. parallel links: two or more links between the same two classes (a link and its reverse, or two relationships)
 //      become arcs spread evenly on both sides of the straight line, so none hides another and each name has room;
-//   2. self-links: a loop beside the class, on its emptiest side;
+//   2. self-links: a loop in the widest free arc of the class's border, sized to the arc, kept visible (_ogPlaceLoops);
 //   3. bends: a link that still runs through a class (or, if that pays off, crosses another) gets one or two bends that
 //      take it round the obstacle, kept only when the drawing gets better counting the extra length;
 //   4. ports: at a class with three or more links, link ends that would meet the box closer than portGap px apart are
@@ -1630,7 +1630,195 @@ function _ogApart(pos, items, edges) {
 // fraction t along the line between the two centers and d px to its left (d < 0: right); the path is a Catmull-Rom curve
 // from the start through the bends to the end (_ogRoutePoly). Same input, same routes: the time limit is on the work clock.
 // items [{w, h}] as drawn, edges [[s, t, kind, nameWidth?]] -> { routes (one per edge), stats }.
-const _OG_ROUTE = { sep: 24, pad: 9, samples: 8, bends: true, crossBends: true, ports: 3, portGap: 10, labels: true, labelH: 14, labelSide: true, settle: true, straight: false, arcs: true, budgetMs: 250, W: { thru: 10, cross: 6, sharp: 3, len: 5, bend: 1.5, turn: 3, out: 1 } };
+const _OG_ROUTE = { sep: 24, pad: 9, samples: 8, bends: true, crossBends: true, ports: 3, portGap: 10, loopReach: 25, loopAim: 1, loopTilt: 55, loopSplay: 12, loopMouth: 16, loopBulge: 0, loopNear: 12, loopSearch: 'local', loopRound: 0, loopSmall: 0.7, loopClean: 1.5, labels: true, labelH: 14, labelSide: true, labelRotate: false, labelArrow: 12, labelTries: 99, settle: true, straight: false, arcs: true, budgetMs: 250, W: { thru: 10, cross: 6, sharp: 3, len: 5, bend: 1.5, turn: 3, out: 1, near: 3, aim: 0.05 } };
+// A class's border as one closed path of length 2(w + h) times two, walked clockwise from the middle of the top side; s is
+// the distance along it. _ogRimParam: the s of a point (x, y) from the class center (ray: the point where the line from the
+// center through (x, y) meets the border). _ogLoopAt: a self-link's loop standing on the border at s: the two ends (ports,
+// u px either side of s along the border, round corners) and the two points of the loop's outer edge, `reach` px out. Each
+// leg stands out along the line from the class center through its end (loopAim 1; 0 = straight out from the border), kept
+// within loopTilt degrees of straight out so a loop on the long side of a flat class still stands clear of it, and the two
+// legs are at least 2 x loopSplay degrees apart, so the arrowhead where the loop comes back points at the center (give or
+// take loopSplay) and the loop is never a thin sliver.
+function _ogRimParam(hw, hh, x, y, ray) {
+  if (ray) { const k = Math.max(Math.abs(x) / hw, Math.abs(y) / hh) || 1; x /= k; y /= k; }
+  const per = 4 * (hw + hh);
+  if (Math.abs(x) * hh >= Math.abs(y) * hw) return x > 0 ? hw + (y + hh) : hw + 2 * hh + 2 * hw + (hh - y);
+  return y > 0 ? hw + 2 * hh + (hw - x) : (x >= 0 ? x : per + x);
+}
+function _ogRimAt(hw, hh, s) {
+  const per = 4 * (hw + hh); s = ((s % per) + per) % per;
+  if (s < hw) return { x: s, y: -hh, nx: 0, ny: -1 };
+  if ((s -= hw) < 2 * hh) return { x: hw, y: -hh + s, nx: 1, ny: 0 };
+  if ((s -= 2 * hh) < 2 * hw) return { x: hw - s, y: hh, nx: 0, ny: 1 };
+  if ((s -= 2 * hw) < 2 * hh) return { x: -hw, y: hh - s, nx: -1, ny: 0 };
+  return { x: -hw + (s - 2 * hh), y: -hh, nx: 0, ny: -1 };
+}
+// sh: the shape {r: reach factor, a0/a1: aim factor of each leg (so a loop may lean one way), w: px added to the mouth,
+// b: bulge (fraction of reach) that makes the loop rounder, l0/l1: the directions (absolute angles) the links beside the
+// loop leave in; the legs stay between them}. Returns the two ports, the two points of the loop's outer edge and how far
+// (degrees) the legs point from straight away from the class center.
+function _ogLoopAt(hw, hh, s, u, reach, o, sh) {
+  sh = sh || {}; reach *= sh.r == null ? 1 : sh.r; u += sh.w || 0;
+  const a = _ogRimAt(hw, hh, s - u), c = _ogRimAt(hw, hh, s), b = _ogRimAt(hw, hh, s + u); // the middle one counts as much as the ends: on a short side the ends lie on the sides above and below
+  let nx = a.nx + c.nx + b.nx, ny = a.ny + c.ny + b.ny; const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+  const na = Math.atan2(ny, nx), TAU = 2 * Math.PI, rad = Math.PI / 180;
+  const aim = o && o.loopAim != null ? o.loopAim : 1, tilt = (o && o.loopTilt != null ? o.loopTilt : 55) * rad, splay = (o && o.loopSplay != null ? o.loopSplay : 12) * rad, bulge = ((o && o.loopBulge) || 0) + (sh.b || 0);
+  const turn = (p, f) => { let d = Math.atan2(p.y, p.x) - na; d -= TAU * Math.round(d / TAU); return Math.max(-tilt, Math.min(tilt, aim * f * d)); }; // how far a leg leans from straight out, toward the center line
+  let t0 = na + turn(a, sh.a0 == null ? 1 : sh.a0), t1 = na + turn(b, sh.a1 == null ? 1 : sh.a1), lim = false;
+  // l0, l1: the directions the links beside the loop leave in (absolute angles): its legs stay between them, so it does not cross them
+  const rel = (x) => { x -= na; return x - TAU * Math.round(x / TAU); };
+  if (sh.l0 != null && Math.abs(rel(sh.l0)) < 2.1) { lim = true; if (na + rel(sh.l0) > t0) t0 = na + rel(sh.l0); }
+  if (sh.l1 != null && Math.abs(rel(sh.l1)) < 2.1) { lim = true; if (na + rel(sh.l1) < t1) t1 = na + rel(sh.l1); }
+  if (t1 - t0 < 2 * splay) { const m = (t0 + t1) / 2, hf = lim ? Math.max(0.03, Math.min(splay, (t1 - t0) / 2)) : splay; t0 = m - hf; t1 = m + hf; }
+  const leg = (p, t, side) => { const k = reach / Math.max(0.55, Math.cos(t - na)), w = reach * bulge * side; return { x: p.x + Math.cos(t) * k + Math.sin(t) * w, y: p.y + Math.sin(t) * k - Math.cos(t) * w }; }; // `reach` px clear of the border; the bulge pushes the point out to its side
+  const off = (p, t) => Math.abs(((t - Math.atan2(p.y, p.x)) % TAU + 1.5 * TAU) % TAU - TAU / 2); // how far a leg points from straight away from the center, in radians
+  return { ports: [{ x: a.x, y: a.y }, { x: b.x, y: b.y }], loop: [leg(a, t0, 1), leg(b, t1, -1)], aimOff: Math.max(off(a, t0), off(b, t1)) / rad };
+}
+// ── Self-links ──
+// A loop is placed last, when every other link is final, by a closed form: the class's border is a circle of length `per`;
+// every link end on it (and every loop placed before, as an interval) is a point; the widest free arc between two of them
+// takes the loop, in its middle, sized to the arc: a small round loop in a wide arc, a narrow taller one in a tight arc.
+// That is three candidates, each judged once (judge), not a search along the border. Only when none is clean does a coarse
+// search along the border run (loopSearch), and only when no arc is wide enough does the guard's ladder run: nest round
+// the class's earlier loops, open an arc by sliding the neighboring link ends along the border (_ogLoopRoom), squeeze into
+// the widest arc, and last stand where the fewest ends lie under the mouth. Every candidate is judged for visibility:
+//   visible = the loop stands at least `seen` px out of its class, touches no other class (2 px), has its ports at least
+//   `endApart` px from another link's end and `loopApart` px from another loop's port, with a mouth of at least `mouth` px,
+//   does not cross another loop of its class (nested loops are fine), its tip is `tipApart` px from theirs, and its
+//   arrowhead points within `aim` degrees of the class center.
+// The least-violating candidate wins when none is visible; stats.loopsBad counts those (none in the checks' fixtures).
+const _OG_LOOP = { seen: 12, tipApart: 8, endApart: 2, loopApart: 3, mouth: 4, aim: 55, uMin: 5, edge: 4, minEnd: 3, nestU: 6, nestReach: 11 };
+// Where a link end meets class v's border, as a distance along it (the port when it has one, else where the line toward
+// the end's first bend or the other class meets it)
+function _ogLoopEnd(P, N, E, R, v, k, which) {
+  const e = E[k], hw = N[v].w / 2, hh = N[v].h / 2, pt = R[k].ports && R[k].ports[which];
+  if (pt) return _ogRimParam(hw, hh, pt.x, pt.y);
+  const pts = _ogRoutePts(P[e.s], P[e.t], R[k].bends), to = which === 0 ? (pts[0] || P[e.t]) : (pts[pts.length - 1] || P[e.s]);
+  return _ogRimParam(hw, hh, to.x - P[v].x, to.y - P[v].y, true);
+}
+// The direction a path ends in against the direction to the class center, in degrees (0: the arrowhead points at the center)
+function _ogLoopAim(pl, c) {
+  const A = pl[pl.length - 1], B = pl[pl.length - 2], tx = A.x - B.x, ty = A.y - B.y, ax = c.x - A.x, ay = c.y - A.y;
+  return Math.acos(Math.max(-1, Math.min(1, (tx * ax + ty * ay) / ((Math.hypot(tx, ty) * Math.hypot(ax, ay)) || 1)))) * 180 / Math.PI;
+}
+function _ogPlaceLoops(C) {
+  const { P, N, E, R, PL, BB, o, n, m, stats, costOf } = C, W = o.W, K = _OG_LOOP, NEED = 2 * (K.uMin + K.edge), ACC = 1;
+  const loopsOf = new Map(), at = Array.from({ length: n }, () => []);
+  E.forEach((e, k) => { if (e.s === e.t) { if (!loopsOf.has(e.s)) loopsOf.set(e.s, []); loopsOf.get(e.s).push(k); } else { at[e.s].push([k, 0]); at[e.t].push([k, 1]); } });
+  for (const [v, ks] of loopsOf) {
+    const hw = N[v].w / 2, hh = N[v].h / 2, per = 4 * (hw + hh), cc = P[v], LR = Math.max(o.loopReach, K.seen + 2), uMax = Math.max(8, Math.min(o.loopMouth, 0.6 * Math.min(hw, hh)));
+    const cd = (a, b) => { const d = Math.abs(a - b) % per; return Math.min(d, per - d); }; // distance along the border
+    const items = at[v].map(([k, which]) => ({ s: _ogLoopEnd(P, N, E, R, v, k, which), h: 0, k, which })); // the link ends (h 0) ...
+    const blocks = []; // ... and the loops placed so far: { s, h: half the outer mouth, ls: [{ k, u, reach, sh, tip }] }; loops nested in one another share a block
+    const out = (p) => Math.hypot(Math.max(Math.abs(p.x - cc.x) - hw, 0), Math.max(Math.abs(p.y - cc.y) - hh, 0));
+    // only what lies near the class can touch a loop: the classes and the links (loops placed so far included) in its reach
+    const rg = LR * 1.1 + 3 * K.nestReach + o.pad + o.loopNear + 6, x1 = cc.x - hw - rg, x2 = cc.x + hw + rg, y1 = cc.y - hh - rg, y2 = cc.y + hh + rg, nearN = [], nearM = []; _ogWorkN[2] += n + m;
+    for (let w = 0; w < n; w++) if (w !== v && Math.abs(P[w].x - cc.x) < N[w].w / 2 + hw + rg && Math.abs(P[w].y - cc.y) < N[w].h / 2 + hh + rg) nearN.push(w);
+    for (let f = 0; f < m; f++) { const b = BB[f]; if ((E[f].s !== E[f].t || R[f].loop) && b.x2 >= x1 && b.x1 <= x2 && b.y2 >= y1 && b.y1 <= y2) nearM.push(f); }
+    const gaps = () => { const it = items.concat(blocks).sort((a, b) => a.s - b.s), g = []; // the free arcs between neighbors, widest first
+      if (!it.length) { for (let j = 0; j < 8; j++) g.push({ c: (per * j) / 8, w: per }); return g; }
+      for (let i = 0; i < it.length; i++) { const a = it[i], b = it[(i + 1) % it.length], w = (i + 1 < it.length ? b.s : b.s + per) - b.h - (a.s + a.h); g.push({ c: a.s + a.h + w / 2, w, a, b }); }
+      return g.sort((a, b) => b.w - a.w || a.c - b.c); };
+    // the direction a link leaves the border in, at its end it (null for a loop)
+    const theta = (it) => { if (it.h) return null; if (it.th === undefined) { const q = PL[it.k], len = q.length, i0 = it.which === 0 ? 0 : len - 1, i1 = it.which === 0 ? Math.min(2, len - 1) : Math.max(len - 3, 0); it.th = Math.atan2(q[i1].y - q[i0].y, q[i1].x - q[i0].x); } return it.th; };
+    // the links on each side of a place s on the border: the loop's legs are kept between the directions they leave in
+    const lims = (s, a, b) => { if (!a || !b) { let da = 1e9, db = 1e9; for (const it of items.concat(blocks)) { const d = (((it.s - s) % per) + per) % per; if (d > 1e-6 && d < db) { db = d; b = it; } const e = (per - d) % per; if (e > 1e-6 && e < da) { da = e; a = it; } } }
+      const ta = a && theta(a), tb = b && theta(b); return a === b ? {} : { l0: ta == null ? null : ta + 0.09, l1: tb == null ? null : tb - 0.09 }; };
+    const build = (s, u, reach, sh) => { s = ((s % per) + per) % per; const L = _ogLoopAt(hw, hh, s, u, Math.max(reach, K.seen + 2), o, sh), pl = _ogRoutePoly(cc, cc, L, o.samples); _ogWorkN[2] += 700;
+      let tip = pl[0], d = -1; for (const p of pl) { const e = out(p); if (e > d) { d = e; tip = p; } }
+      return { s, u, reach, sh, L, pl, bb: _ogPolyBox(pl), tip, far: d }; };
+    // the closed-form shape for an arc of width w: round and small when wide, narrow and taller when tight (side: px kept clear of each neighbor)
+    const shaped = (c, w, side, a, b) => { const u = Math.min(uMax, w / 2 - (side || K.edge)); if (u < (side ? 2 : K.uMin)) return null;
+      const q = Math.max(0, Math.min(1, (u - K.uMin) / ((uMax - K.uMin) || 1))); return build(c, u, LR * (1 - (1 - o.loopSmall) * q), { b: (o.loopBulge || 0) + o.loopRound * q, ...lims(c, a, b) }); };
+    // the share of a candidate's length that lies on other links (within 1.5 px)
+    const covered = (c, k) => { let hit = 0, tot = 0; _ogWorkN[2] += 60 * nearM.length;
+      for (let i = 2; i < c.pl.length - 2; i++) { tot++; const p = c.pl[i]; let h = false;
+        for (const f of nearM) { if (f === k) continue; const b = BB[f]; if (p.x < b.x1 - 1.5 || p.x > b.x2 + 1.5 || p.y < b.y1 - 1.5 || p.y > b.y2 + 1.5) continue; const q = PL[f]; for (let j = 0; j < q.length - 1; j++) if (_ogClDPS(p, q[j], q[j + 1]) < 1.5) { h = true; break; } if (h) break; }
+        if (h) hit++; }
+      return tot ? hit / tot : 0; };
+    // problems of a candidate loop for link k: cost (a class touched, a link crossed: a clean loop has none), soft (links
+    // close beside it, link ends beside its mouth, aim: these only rank) and viol (breaks of visibility)
+    const judge = (k, c) => {
+      const { pl, bb, s, u } = c; let cost = 0, soft = 0, viol = 0; _ogWorkN[2] += 3 * (nearN.length + nearM.length) + 500;
+      const aim = _ogLoopAim(pl, cc); soft += W.aim * Math.max(0, aim - 15);
+      if (c.far < K.seen) viol++; if (aim > K.aim) viol++; if (Math.hypot(c.L.ports[0].x - c.L.ports[1].x, c.L.ports[0].y - c.L.ports[1].y) < K.mouth) viol++;
+      for (const w of nearN) if (_ogPolyThru(pl, bb, P, N, w, o.pad)) { cost += W.thru; if (_ogPolyThru(pl, bb, P, N, w, 2)) viol++; }
+      const g = o.loopNear;
+      for (const f of nearM) { if (f === k) continue; const b = BB[f]; if (b.x2 + g < bb.x1 || b.x1 - g > bb.x2 || b.y2 + g < bb.y1 || b.y1 - g > bb.y2) continue;
+        cost += _ogPolyCross(pl, PL[f], bb, b)[0] * W.cross;
+        if (g > 0) { const d = _ogPolyGap(pl, bb, PL[f], b, g); if (d < g) soft += W.near * (1 - d / g); } }
+      const pa = c.L.ports[0], pb = c.L.ports[1]; let endHit = false; // an end under the mouth or a port on an end: one offense however many ends
+      for (const it of items) { const d = cd(s, it.s); if (d < u + K.endApart - 1e-6) { cost += 7; endHit = true; } else if (d < u + 12) { soft += 2 * (1 - (d - u - K.endApart) / (10 - K.endApart));
+        if (d < u + 6) { const q = _ogRimAt(hw, hh, it.s); if (Math.min(Math.hypot(pa.x - q.x, pa.y - q.y), Math.hypot(pb.x - q.x, pb.y - q.y)) < K.endApart - 1e-6) { cost += 7; endHit = true; } } } } // a link end under or beside the mouth (round a corner the distance along the border is more than the distance apart)
+      if (endHit) viol++;
+      for (const bl of blocks) { const d = cd(s, bl.s);
+        if (d < u + bl.h) { if (!(c.into === bl && u >= bl.h + K.loopApart - 1e-6)) { cost += 7; viol += 3; continue; } } // overlapping loops must nest one in the other (an offense against another loop counts triple: it is worse than a link end under the mouth)
+        else if (d - u - bl.h < K.loopApart - 1e-6) viol += 3; // ports on one another
+        for (const l of bl.ls) { if (Math.hypot(l.tip.x - c.tip.x, l.tip.y - c.tip.y) < K.tipApart) viol += 3; if (d - u - bl.h < 6 && Math.min(...l.ports.flatMap((q) => [Math.hypot(q.x - pa.x, q.y - pa.y), Math.hypot(q.x - pb.x, q.y - pb.y)])) < K.loopApart + 0.2) viol += 3; } }
+      return { cost, soft, viol };
+    };
+    // slides the link ends (and loops placed) round the border apart so that an arc of `need` px opens, their order kept, at
+    // least minEnd px between ends, edge px between an end and a loop; tries the widest arcs and takes the one that moves
+    // least; gives up when the moved links get more crossings or links through classes. Returns the arc's middle or null.
+    const openRoom = (need) => {
+      const it = items.concat(blocks).sort((a, b) => a.s - b.s); if (!it.length) return null;
+      const rel = (s, c) => ((s - c + 1.5 * per) % per) - per / 2, sepOf = (a, b) => (a.h && b.h ? K.edge + K.loopApart : a.h || b.h ? K.edge : K.minEnd); let best = null;
+      for (const g of gaps().slice(0, it.length > 40 ? 16 : 40)) {
+        const x = it.map((q) => ({ q, x: rel(q.s, g.c) })), to = new Map(); let D = 0, lo = 1e9, hi = -1e9;
+        for (const [side, list] of [[-1, x.filter((z) => z.x < 0).sort((a, b) => b.x - a.x)], [1, x.filter((z) => z.x >= 0).sort((a, b) => a.x - b.x)]]) {
+          let bound = side * need / 2, prev = null;
+          for (const z of list) { const q = z.q, gap = prev ? sepOf(prev, q) : 0, nx = side < 0 ? Math.min(z.x, bound - gap - q.h) : Math.max(z.x, bound + gap + q.h);
+            to.set(q, nx); D += Math.abs(nx - z.x); bound = nx + side * q.h; prev = q; lo = Math.min(lo, nx - q.h); hi = Math.max(hi, nx + q.h); } }
+        if (hi - lo > per - K.minEnd) continue; if (!best || D < best.D) best = { c: g.c, D, to };
+      }
+      if (!best) return null;
+      const moved = [...best.to].filter(([q, nx]) => Math.abs(nx - rel(q.s, best.c)) > 1e-6), mEnds = moved.filter(([q]) => !q.h), mBlocks = moved.filter(([q]) => q.h);
+      if (!moved.length) return best.c;
+      const ks2 = new Set(mEnds.map(([q]) => q.k)), before = [...ks2].reduce((s, k) => s + costOf(k, PL[k], BB[k], ks2), 0), old = mEnds.map(([q]) => (R[q.k].ports ? R[q.k].ports.slice() : null));
+      mEnds.forEach(([q, nx]) => { const p = _ogRimAt(hw, hh, best.c + nx); if (!R[q.k].ports) R[q.k].ports = [null, null]; R[q.k].ports[q.which] = { x: p.x, y: p.y }; });
+      const NP = new Map([...ks2].map((k) => { const pl = _ogRoutePoly(P[E[k].s], P[E[k].t], R[k], o.samples); return [k, [pl, _ogPolyBox(pl)]]; }));
+      const after = [...ks2].reduce((s, k) => s + costOf(k, NP.get(k)[0], NP.get(k)[1], ks2), 0);
+      if (after > before + 2 * W.cross) { mEnds.forEach(([q], i) => (R[q.k].ports = old[i])); return null; } // a loop in view is worth a crossing or two among the links moved
+      NP.forEach(([pl, bb], k) => { PL[k] = pl; BB[k] = bb; }); mEnds.forEach(([q, nx]) => { q.s = (((best.c + nx) % per) + per) % per; q.th = undefined; });
+      for (const [q, nx] of mBlocks) { q.s = (((best.c + nx) % per) + per) % per; for (const l of q.ls) { const c2 = build(q.s, l.u, l.reach, l.sh); R[l.k].loop = c2.L.loop; R[l.k].ports = c2.L.ports; PL[l.k] = c2.pl; BB[l.k] = c2.bb; l.tip = c2.tip; l.ports = c2.L.ports; } }
+      return best.c;
+    };
+    for (const k of ks) {
+      let best = null;
+      const tryC = (c, how) => { if (!c) return false; const j = judge(k, c); c.how = how; c.cost = j.cost; c.viol = j.viol; if (!c.viol && c.cost < ACC && covered(c, k) > 0.4) { c.viol++; c.cost += 7; }
+        c.rank = c.cost + j.soft; if (!best || c.viol < best.viol || (c.viol === best.viol && c.rank < best.rank - 1e-9)) best = c; return !c.viol && c.cost < ACC && j.soft < o.loopClean; };
+      const clean = () => best && !best.viol && best.cost < ACC;
+      const commit = () => { const c = best, l = { k, u: c.u, reach: c.reach, sh: c.sh, tip: c.tip, ports: c.L.ports }; R[k].loop = c.L.loop; R[k].ports = c.L.ports; PL[k] = c.pl; BB[k] = c.bb; nearM.push(k);
+        if (c.into) { c.into.ls.push(l); c.into.h = c.u; } else blocks.push({ s: c.s, h: c.u, ls: [l] });
+        stats.loops++; stats[c.how] = (stats[c.how] || 0) + 1; if (c.viol) stats.loopsBad = (stats.loopsBad || 0) + 1; };
+      const G = gaps(), wide = G.filter((g) => g.w >= NEED); let ok = false;
+      // 1. closed form: the middle of each of the widest arcs (all eight places when the class has no other link)
+      for (const g of wide.slice(0, items.length || blocks.length ? 3 : 8)) if (tryC(shaped(g.c, g.w, 0, g.a, g.b), 'loopsClosed')) ok = true;
+      // 2. when none is clean enough: more shapes and places, round the widest arcs (or all along the border)
+      if (!ok && o.loopSearch && wide.length) {
+        const at1 = (s) => { let free = per; for (const it of items.concat(blocks)) free = Math.min(free, cd(s, it.s) - it.h); const u = Math.min(uMax, free - K.edge); if (u < K.uMin) return false;
+          const lm = lims(s); for (const sh of [{ r: o.loopSmall, b: o.loopRound }, { r: 1, b: 0 }, { r: 0.85, b: 0.05, a0: 0.3 }, { r: 0.85, b: 0.05, a1: 0.3 }]) if (tryC(build(s, u, LR * sh.r, { ...sh, ...lm }), 'loopsSearched')) return true; return false; };
+        if (o.loopSearch === 'full') { const step = Math.max(6, per / Math.max(12, Math.min(40, Math.round(per / 12)))); for (let s = 0; s < per - 1e-6 && !ok; s += step) ok = at1(s); }
+        else for (const g of wide.slice(0, 4)) { for (const d of g.w >= 36 ? [0, -g.w / 4, g.w / 4] : [0]) if (at1(g.c + d)) { ok = true; break; } if (ok) break; }
+      }
+      if (ok || clean()) { commit(); continue; }
+      // no clean loop: the guard's ladder. 3. nest outside the class's loop with the fewest loops, at a growing radius
+      const nestIn = blocks.filter((b) => b.ls.length < 4).sort((a, b) => a.ls.length - b.ls.length || a.h - b.h)[0];
+      if (nestIn) { const top = nestIn.ls[nestIn.ls.length - 1], c = build(nestIn.s, nestIn.h + K.nestU, Math.max(...nestIn.ls.map((l) => l.reach)) + K.nestReach, top.sh); c.into = nestIn; if (tryC(c, 'loopsNested') || clean()) { commit(); continue; } }
+      // 4. open an arc: slide the neighboring link ends and loops along the border
+      if (items.length || blocks.length) for (const need of [2 * (Math.min(uMax, 8) + K.edge), NEED]) {
+        const c0 = openRoom(need); if (c0 == null) continue; if (tryC(shaped(c0, need, 0), 'loopsRoom') || clean()) ok = true; break; }
+      if (ok) { commit(); continue; }
+      // 5. squeeze into the widest arc: a narrow loop between two link ends
+      const sq = gaps()[0]; if (sq && sq.w >= 9 && (tryC(shaped(sq.c, sq.w, 2, sq.a, sq.b), 'loopsSqueezed') || clean())) { commit(); continue; }
+      // 6. stand where the fewest ends lie under the mouth, a little taller; the least bad candidate seen stands
+      { const step = Math.max(4, per / 48); let bs = 0, bn = 1e9;
+        for (let s = 0; s < per - 1e-6; s += step) { let cnt = 0; for (const it of items.concat(blocks)) if (cd(s, it.s) < 8 + it.h + 2) cnt += it.h ? 3 : 1; if (cnt < bn) { bn = cnt; bs = s; } }
+        tryC(build(bs, Math.min(uMax, 8), LR * 1.1, { b: 0 }), 'loopsLeast'); }
+      commit();
+    }
+  }
+}
 function _ogRoutePts(A, B, bends) {
   const dx = B.x - A.x, dy = B.y - A.y, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L;
   return bends.map((h) => ({ x: A.x + h.t * dx + h.d * nx, y: A.y + h.t * dy + h.d * ny }));
@@ -1665,6 +1853,19 @@ function _ogPolyCross(p, q, bp, bq) {
     }
   }
   return [c, sh];
+}
+// the least distance from the points of path p (all but its first and last two) to path q, or gap when it is more than gap
+function _ogPolyGap(p, bp, q, bq, gap) {
+  if (bp.x2 + gap < bq.x1 || bq.x2 + gap < bp.x1 || bp.y2 + gap < bq.y1 || bq.y2 + gap < bp.y1) return gap;
+  let m = gap;
+  for (let i = 2; i < p.length - 2; i++) {
+    const a = p[i];
+    for (let j = 0; j < q.length - 1; j++) {
+      const b = q[j], c = q[j + 1], dx = c.x - b.x, dy = c.y - b.y, l2 = dx * dx + dy * dy; let w = l2 ? ((a.x - b.x) * dx + (a.y - b.y) * dy) / l2 : 0; w = w < 0 ? 0 : w > 1 ? 1 : w;
+      const d = Math.hypot(a.x - b.x - w * dx, a.y - b.y - w * dy); if (d < m) m = d;
+    }
+  }
+  return m;
 }
 // does the path touch the box of class v (half-sizes plus pad)?
 function _ogPolyThru(pl, bb, P, N, v, pad) {
@@ -1734,37 +1935,7 @@ function _ogRouteRun(pos, items, edges, opts) {
     b.ks.forEach((k, i) => { const d = (i - (b.ks.length - 1) / 2) * sp, q = { x: nx * d, y: ny * d }; R[k].ports = [{ ...q }, { ...q }]; });
   });
   lap("arcs");
-  // 2. self-links: a loop on the side of the class (a corner, or along a side: 12 places in all) whose wedge is the most
-  //    open: fewest links and classes inside the loop, fewest links crossing it, fewest link ends leaving that way
-  const dirs = Array.from({ length: n }, () => []);
-  E.forEach((e) => { if (e.s === e.t) return; const a = Math.atan2(P[e.t].y - P[e.s].y, P[e.t].x - P[e.s].x); dirs[e.s].push(a); dirs[e.t].push(a + Math.PI); });
-  const SL = E.map((e) => (e.s === e.t ? null : [P[e.s], P[e.t]])), SB = SL.map((l) => l && _ogPolyBox(l));
-  const loopAt = (v, sx, sy, r, sh) => { const hw = N[v].w / 2, hh = N[v].h / 2;
-    if (sx && sy) return { loop: [{ x: sx * (hw + r * 0.3), y: sy * (hh + r) }, { x: sx * (hw + r), y: sy * (hh + r * 0.3) }], ports: [{ x: sx * hw * 0.55, y: sy * hh }, { x: sx * hw, y: sy * hh * 0.2 }] };
-    // along the top or bottom: centered, or shifted toward either end of the side (sh = -1, 0, 1) to clear a link leaving there
-    if (sy) { const u = Math.min(hw * 0.5, 16), c = (sh || 0) * Math.max(0, hw - u - 2); return { loop: [{ x: c - u - r * 0.5, y: sy * (hh + r) }, { x: c + u + r * 0.5, y: sy * (hh + r) }], ports: [{ x: c - u, y: sy * hh }, { x: c + u, y: sy * hh }] }; }
-    const u = hh * 0.5; return { loop: [{ x: sx * (hw + r), y: -u - r * 0.5 }, { x: sx * (hw + r), y: u + r * 0.5 }], ports: [{ x: sx * hw, y: -u }, { x: sx * hw, y: u }] }; };
-  const loopsAt = new Map();
-  E.forEach((e, k) => {
-    if (e.s !== e.t) return; const v = e.s, used = loopsAt.get(v) || []; loopsAt.set(v, used);
-    const r = 22 + 8 * Math.floor(used.length / 8); let best = null;
-    for (const [sx, sy, sh] of [[1, -1, 0], [1, 1, 0], [-1, 1, 0], [-1, -1, 0], [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 1, -1], [0, 1, 1], [0, -1, -1], [0, -1, 1]]) {
-      if (used.some((u) => u[0] === sx && u[1] === sy && (u[2] === sh || !sy || sx))) continue;
-      const L = loopAt(v, sx, sy, r, sh), pl = _ogRoutePoly(P[v], P[v], L, o.samples), bb = _ogPolyBox(pl); _ogWorkN[2] += 14 * (n + m);
-      const a = Math.atan2(sy * N[v].h, sx * N[v].w); let c = 0;
-      dirs[v].forEach((d) => { const x = Math.abs(((d - a) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI); if (x < Math.PI / 4) c += 1; });
-      for (let u = 0; u < n; u++) if (u !== v) { if (_ogPolyThru(pl, bb, P, N, u, o.pad)) c += o.W.thru;
-        else if (Math.abs(P[u].x - (bb.x1 + bb.x2) / 2) < (N[u].w + bb.x2 - bb.x1) / 2 + 12 && Math.abs(P[u].y - (bb.y1 + bb.y2) / 2) < (N[u].h + bb.y2 - bb.y1) / 2 + 12) c += 2; }
-      for (let f = 0; f < m; f++) if (SL[f]) c += _ogPolyCross(pl, SL[f], bb, SB[f])[0] * o.W.cross; // its own links too: one leaving inside the loop crosses it
-      if (!best || c < best.c - 1e-9) best = { c, sx, sy, sh, L };
-    }
-    if (!best) best = { sx: 1, sy: -1, sh: 0, L: loopAt(v, 1, -1, r + 8) };
-    used.push([best.sx, best.sy, best.sh]);
-    R[k].loop = [{ ...best.L.loop[0] }, { ...best.L.loop[1] }];
-    R[k].ports = best.L.ports;
-    stats.loops++;
-  });
-  lap("loops");
+  // 2. self-links: placed after step 4, when every other link is where it will be drawn (see "self-links" below)
   // the box round the classes: a bend that takes a link outside it costs W.out per 20 px, so a link goes round obstacles
   // through the open space inside the drawing rather than in a wide arc beyond its edge
   let fx1 = Infinity, fy1 = Infinity, fx2 = -Infinity, fy2 = -Infinity;
@@ -1865,24 +2036,64 @@ function _ogRouteRun(pos, items, edges, opts) {
     }
   }
   lap("ports");
-  // 5. names: on the path or just beside it (touching it, on either side), where they cover no class and no other name,
-  //    and as few links as possible; on the path wins a tie
+  // 2. self-links, placed now that every other link is where it will be drawn (see "Self-links" above _ogPlaceLoops)
+  if (E.some((e) => e.s === e.t)) _ogPlaceLoops({ P, N, E, R, PL, BB, o, n, m, stats, costOf });
+  lap("loops");
+  // 5. names: on the path or just beside it (touching it, on either side), where they cover no class, no other name and no
+  //    arrowhead (the last labelArrow px of any link), and as few links as possible; on the path wins a tie. A name is a
+  //    rectangle w x labelH: horizontal, and with labelRotate also standing along the path (text drawn along its link).
   if (o.labels) {
-    const H = o.labelH, placed = [], order = E.map((e, k) => k).filter((k) => E[k].lab > 0).sort((a, b) => E[b].lab - E[a].lab);
-    const at = (pl, f) => { const L = _ogPolyLen(pl) * f; let s = 0; for (let i = 1; i < pl.length; i++) { const l = Math.hypot(pl[i].x - pl[i - 1].x, pl[i].y - pl[i - 1].y); if (s + l >= L) { const u = l ? (L - s) / l : 0; return { x: pl[i - 1].x + u * (pl[i].x - pl[i - 1].x), y: pl[i - 1].y + u * (pl[i].y - pl[i - 1].y) }; } s += l; } return pl[pl.length - 1]; };
+    const H = o.labelH, AR = o.labelArrow, rot = !!o.labelRotate, placed = [], order = E.map((e, k) => k).filter((k) => E[k].lab > 0).sort((a, b) => E[b].lab - E[a].lab);
+    const lens = PL.map(_ogPolyLen);
+    const at = (pl, L) => { let s = 0; for (let i = 1; i < pl.length; i++) { const l = Math.hypot(pl[i].x - pl[i - 1].x, pl[i].y - pl[i - 1].y); if (s + l >= L) { const u = l ? (L - s) / l : 0; return { x: pl[i - 1].x + u * (pl[i].x - pl[i - 1].x), y: pl[i - 1].y + u * (pl[i].y - pl[i - 1].y) }; } s += l; } return pl[pl.length - 1]; };
+    // the visible part of a link: the path between the two class borders (it starts at the centers unless ports are set)
+    const leave = (pts, v) => { const hw = N[v].w / 2 - 0.01, hh = N[v].h / 2 - 0.01, c = P[v], inn = (p) => Math.abs(p.x - c.x) < hw && Math.abs(p.y - c.y) < hh; if (!inn(pts[0])) return 0; let s = 0;
+      for (let i = 1; i < pts.length; i++) { const dx = pts[i].x - pts[i - 1].x, dy = pts[i].y - pts[i - 1].y, l = Math.hypot(dx, dy); if (!inn(pts[i])) { const ax = pts[i - 1].x - c.x, ay = pts[i - 1].y - c.y, tx = dx > 0 ? (hw - ax) / dx : dx < 0 ? (-hw - ax) / dx : 1e9, ty = dy > 0 ? (hh - ay) / dy : dy < 0 ? (-hh - ay) / dy : 1e9; return s + l * Math.max(0, Math.min(1, tx, ty)); } s += l; } return s; };
+    const vis = PL.map((pl, k) => { const e = E[k]; if (e.s === e.t) return [0, lens[k]]; const a = leave(pl, e.s), b = lens[k] - leave(pl.slice().reverse(), e.t); return b - a > 1 ? [a, b] : [0, lens[k]]; });
+    const zones = PL.map((pl, k) => { const e1 = vis[k][1], z = [at(pl, Math.max(0, e1 - AR))]; let s = 0; for (let i = 1; i < pl.length - 1; i++) { s += Math.hypot(pl[i].x - pl[i - 1].x, pl[i].y - pl[i - 1].y); if (s > e1 - AR && s < e1) z.push(pl[i]); } z.push(at(pl, e1)); return z; });
+    const grid = (cell) => { const G = new Map(), seen = new Map(); let ep = 0;
+      return { add(id, x1, y1, x2, y2) { for (let i = Math.floor(x1 / cell), i1 = Math.floor(x2 / cell); i <= i1; i++) for (let j = Math.floor(y1 / cell), j1 = Math.floor(y2 / cell); j <= j1; j++) { const key = i * 65536 + j; let g = G.get(key); if (!g) G.set(key, (g = [])); g.push(id); } },
+        near(x1, y1, x2, y2, f) { ep++; for (let i = Math.floor(x1 / cell), i1 = Math.floor(x2 / cell); i <= i1; i++) for (let j = Math.floor(y1 / cell), j1 = Math.floor(y2 / cell); j <= j1; j++) { const g = G.get(i * 65536 + j); if (g) for (const id of g) if (seen.get(id) !== ep) { seen.set(id, ep); _ogWorkN[2] += 9; f(id); } } } }; };
+    const gC = grid(80), gL = grid(80), gP = grid(80);
+    for (let v = 0; v < n; v++) gC.add(v, P[v].x - N[v].w / 2, P[v].y - N[v].h / 2, P[v].x + N[v].w / 2, P[v].y + N[v].h / 2);
+    for (let g = 0; g < m; g++) gL.add(g, BB[g].x1, BB[g].y1, BB[g].x2, BB[g].y2);
+    const FR = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82], sides = o.labelSide ? [0, 1, -1] : [0];
+    const obbRect = (b, qx, qy, hw, hh) => { const dx = qx - b.cx, dy = qy - b.cy, ax = Math.abs(b.ux), ay = Math.abs(b.uy);
+      return !(Math.abs(dx * b.ux + dy * b.uy) > b.hw + hw * ax + hh * ay || Math.abs(-dx * b.uy + dy * b.ux) > b.hh + hw * ay + hh * ax || Math.abs(dx) > hw + b.hw * ax + b.hh * ay || Math.abs(dy) > hh + b.hw * ay + b.hh * ax); };
+    const obbObb = (a, b) => { const dx = b.cx - a.cx, dy = b.cy - a.cy; for (const [ux, uy] of [[a.ux, a.uy], [-a.uy, a.ux], [b.ux, b.uy], [-b.uy, b.ux]]) { const ra = a.hw * Math.abs(a.ux * ux + a.uy * uy) + a.hh * Math.abs(-a.uy * ux + a.ux * uy), rb = b.hw * Math.abs(b.ux * ux + b.uy * uy) + b.hh * Math.abs(-b.uy * ux + b.ux * uy); if (Math.abs(dx * ux + dy * uy) > ra + rb) return false; } return true; };
+    const obbSeg = (b, p, q) => { const ax = p.x - b.cx, ay = p.y - b.cy, bx = q.x - b.cx, by = q.y - b.cy; return _ogClSegBox(ax * b.ux + ay * b.uy, -ax * b.uy + ay * b.ux, bx * b.ux + by * b.uy, -bx * b.uy + by * b.ux, b.hw, b.hh); };
     for (const k of order) {
-      const w = E[k].lab; let best = null;
-      for (const f of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74]) for (const side of o.labelSide ? [0, 1, -1] : [0]) {
-        let c = at(PL[k], f);
-        if (side) { const a = at(PL[k], Math.max(0, f - 0.02)), b = at(PL[k], Math.min(1, f + 0.02)), tl = Math.hypot(b.x - a.x, b.y - a.y) || 1, nx = -(b.y - a.y) / tl, ny = (b.x - a.x) / tl, d = Math.abs(nx) * w / 2 + Math.abs(ny) * H / 2 + 2; c = { x: c.x + side * nx * d, y: c.y + side * ny * d }; }
-        const bx = { x1: c.x - w / 2, x2: c.x + w / 2, y1: c.y - H / 2, y2: c.y + H / 2 }; let cost = Math.abs(f - 0.5) * 4 + (side ? 0.6 : 0); _ogWorkN[2] += n + placed.length;
-        for (let v = 0; v < n; v++) if (Math.abs(P[v].x - c.x) < (N[v].w + w) / 2 + 2 && Math.abs(P[v].y - c.y) < (N[v].h + H) / 2 + 2) cost += 10;
-        for (const q of placed) if (bx.x1 < q.x2 + 2 && q.x1 < bx.x2 + 2 && bx.y1 < q.y2 + 1 && q.y1 < bx.y2 + 1) cost += 8;
-        for (let g = 0; g < m && cost < (best ? best.cost : Infinity); g++) { if (g === k) continue; const b = BB[g]; if (b.x2 < bx.x1 || b.x1 > bx.x2 || b.y2 < bx.y1 || b.y1 > bx.y2) continue;
-          const pl = PL[g]; for (let i = 0; i < pl.length - 1; i++) { const cx = (bx.x1 + bx.x2) / 2, cy = (bx.y1 + bx.y2) / 2; if (_ogClSegBox(pl[i].x - cx, pl[i].y - cy, pl[i + 1].x - cx, pl[i + 1].y - cy, w / 2, H / 2)) { cost += 1.5; break; } } }
-        if (!best || cost < best.cost) best = { cost, f, c, bx, side };
-      }
-      R[k].label = { x: best.c.x, y: best.c.y, w, h: H, at: best.f, side: best.side }; placed.push(best.bx); stats.labels++;
+      const w = E[k].lab, pl = PL[k], len = lens[k], v0 = vis[k][0], vl = vis[k][1] - v0; let best = null;
+      const cands = [], isLoop = E[k].s === E[k].t;
+      if (isLoop) { // a loop's name stands beyond its tip (flat, or along the class's border), never on the loop itself
+        const ce = P[E[k].s], hw0 = N[E[k].s].w / 2, hh0 = N[E[k].s].h / 2, pt = R[k].ports; let tip = pl[0], dd = -1e9;
+        for (const p of pl) { const d = Math.max(Math.abs(p.x - ce.x) - hw0, Math.abs(p.y - ce.y) - hh0); if (d > dd) { dd = d; tip = p; } }
+        const bx0 = pt ? ce.x + (pt[0].x + pt[1].x) / 2 : ce.x, by0 = pt ? ce.y + (pt[0].y + pt[1].y) / 2 : ce.y; let nx = tip.x - bx0, ny = tip.y - by0; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+        const sh = (pt ? Math.hypot(pt[0].x - pt[1].x, pt[0].y - pt[1].y) / 2 : 12) + H / 2 + 2; let i = 0;
+        for (const orient of rot ? [0, 1] : [0]) for (const sft of [0, 1, -1]) { let ux = 1, uy = 0; if (orient) { ux = -ny; uy = nx; if (ux < 0 || (ux === 0 && uy < 0)) { ux = -ux; uy = -uy; } }
+          const e = Math.abs(nx * ux + ny * uy) * w / 2 + Math.abs(-nx * uy + ny * ux) * H / 2 + 2;
+          cands.push({ along: orient, f: 0.5, side: 0, base: i++ * 0.4, pre: { cx: tip.x + nx * e - ny * sft * sh, cy: tip.y + ny * e + nx * sft * sh, ux, uy } }); }
+      } else for (const orient of rot ? [1, 0] : [0]) FR.forEach((f) => { for (const side of sides) cands.push({ along: orient, f, side, base: Math.abs(f - 0.5) * 4 + (side ? 0.6 : 0) + (orient ? 0 : rot ? 0.3 : 0) }); });
+      cands.sort((a, b) => a.base - b.base);
+      let tried = 0; for (const c of cands) { if (best && (best.cost <= c.base || (best.cost < 8 && ++tried > o.labelTries))) break;
+        const s = v0 + vl * c.f, p0 = c.pre || at(pl, s), a = at(pl, Math.max(0, s - w / 2)), b = at(pl, Math.min(len, s + w / 2)); let tx = b.x - a.x, ty = b.y - a.y; const tl = Math.hypot(tx, ty) || 1; tx /= tl; ty /= tl;
+        let ux = 1, uy = 0; if (c.pre) { ux = c.pre.ux; uy = c.pre.uy; } else if (c.along) { ux = tx; uy = ty; if (ux < 0 || (ux === 0 && uy < 0)) { ux = -ux; uy = -uy; } }
+        let cx = c.pre ? c.pre.cx : p0.x, cy = c.pre ? c.pre.cy : p0.y;
+        if (c.side) { const nx = -ty * c.side, ny = tx * c.side, d = Math.abs(nx * ux + ny * uy) * w / 2 + Math.abs(-nx * uy + ny * ux) * H / 2 + 2; cx += nx * d; cy += ny * d; }
+        const bx = { cx, cy, ux, uy, hw: w / 2, hh: H / 2 }; let cost = c.base; const RR = w / 2 + H / 2 + 2, lim = best ? best.cost : Infinity;
+        gC.near(cx - RR, cy - RR, cx + RR, cy + RR, (v) => { if (obbRect(bx, P[v].x, P[v].y, N[v].w / 2 + 2, N[v].h / 2 + 2)) cost += 10; });
+        gP.near(cx - RR, cy - RR, cx + RR, cy + RR, (q) => { if (obbObb(bx, placed[q].pad)) cost += 8; });
+        _ogWorkN[2] += 60;
+        // the name's own bounding box: a link whose box or segment lies outside it cannot touch the name
+        const zb = { cx, cy, ux, uy, hw: bx.hw + 1, hh: bx.hh + 1 }, ex = Math.abs(ux) * bx.hw + Math.abs(uy) * bx.hh + 1, ey = Math.abs(uy) * bx.hw + Math.abs(ux) * bx.hh + 1, nx1 = cx - ex, nx2 = cx + ex, ny1 = cy - ey, ny2 = cy + ey;
+        const apart = (p, q) => (p.x < nx1 && q.x < nx1) || (p.x > nx2 && q.x > nx2) || (p.y < ny1 && q.y < ny1) || (p.y > ny2 && q.y > ny2);
+        if (cost < lim) gL.near(nx1, ny1, nx2, ny2, (g) => { if (cost >= lim) return; const gb = BB[g]; if (gb.x2 < nx1 || gb.x1 > nx2 || gb.y2 < ny1 || gb.y1 > ny2) return; const z = zones[g]; let hit = false;
+          for (let i = 0; i < z.length - 1 && !hit; i++) if (!apart(z[i], z[i + 1]) && obbSeg(zb, z[i], z[i + 1])) hit = true; if (hit) { cost += 12; return; }
+          if (g === k && !isLoop) return; const gl = PL[g]; _ogWorkN[2] += gl.length; for (let i = 0; i < gl.length - 1; i++) if (!apart(gl[i], gl[i + 1]) && obbSeg(bx, gl[i], gl[i + 1])) { cost += g === k ? 10 : 1.5; break; } });
+        if (!best || cost < best.cost) best = { cost, bx, c, x: cx, y: cy }; }
+      const mid = at(pl, v0 + vl / 2), q = best.bx;
+      R[k].label = { x: best.x, y: best.y, w, h: H, clear: best.cost - best.c.base < 1.9, at: best.c.f, side: best.c.side, angle: best.c.along ? Math.atan2(q.uy, q.ux) : 0, dx: best.x - mid.x, dy: best.y - mid.y };
+      const rq = q.hw + q.hh + 2; gP.add(placed.length, q.cx - rq, q.cy - rq, q.cx + rq, q.cy + rq); q.pad = { cx: q.cx, cy: q.cy, ux: q.ux, uy: q.uy, hw: q.hw + 2, hh: q.hh + 1 }; placed.push(q); stats.labels++;
     }
   }
   lap("names"); stats.ms = _ogNow() - t0;
@@ -2594,6 +2805,30 @@ function _ogTidyMycelium(boxes, links, opts) {
 }
 // ── end of Tidy Mycelium ──
 
+// Names that do not fit: when a link's visible part (between the two class borders) is shorter than its name plus the arrowhead
+// zone, the name would cover the whole line. The protocol: stretch the whole drawing, every distance between class centers by
+// the same factor (the classes and the text keep their size), by the least factor that gives every name its length, up to
+// `max`. Along a straight link the visible length is s * D - c (D the distance of the centers, c what the two boxes take of
+// it, and the direction does not change with s), so each link's factor is closed-form: (need + c) / D. Links to a class from
+// itself and links without a name do not count. links with several names between one pair of classes need the room of them
+// together (half of each further name's width: the names stand on both sides and at different places along the link).
+// -> { scale, wanted (the factor every name asked for, before the cap), short (links still too short at `scale`) }
+function _ogFitNames(pos, boxes, links, o) {
+  const arrow = (o.route && o.route.labelArrow != null ? o.route.labelArrow : 12), max = o.fitMax == null ? 1.6 : o.fitMax, gap = 4;
+  const exit = (it, ux, uy) => { // from the center along (ux, uy) to the border of the class
+    if (it.shape === "circle") return it.r || Math.min(it.w, it.h) / 2;
+    if (it.shape === "ellipse") { const a = it.w / 2, b = it.h / 2; return 1 / Math.sqrt((ux * ux) / (a * a) + (uy * uy) / (b * b)); }
+    return Math.min(it.w / 2 / Math.max(1e-9, Math.abs(ux)), it.h / 2 / Math.max(1e-9, Math.abs(uy))); };
+  const group = new Map(); links.forEach((e, k) => { if (e[0] === e[1] || !(e[3] > 0)) return; const g = Math.min(e[0], e[1]) + "," + Math.max(e[0], e[1]); (group.get(g) || group.set(g, []).get(g)).push(k); });
+  const need = []; // per link: [D, c, name room needed]
+  for (const ks of group.values()) { const tot = ks.reduce((a, k) => a + links[k][3], 0);
+    for (const k of ks) { const e = links[k], A = pos[e[0]], B = pos[e[1]], D = Math.hypot(B.x - A.x, B.y - A.y); if (D < 1e-6) continue;
+      const ux = (B.x - A.x) / D, uy = (B.y - A.y) / D, c = exit(boxes[e[0]], ux, uy) + exit(boxes[e[1]], ux, uy);
+      need.push({ D, c, n: e[3] + (tot - e[3]) / 2 + arrow + gap }); } }
+  let want = 1; for (const q of need) want = Math.max(want, (q.n + q.c) / q.D);
+  const scale = Math.min(want, max); let short = 0; for (const q of need) if (scale * q.D - q.c < q.n - 1e-6) short++;
+  return { scale, wanted: want, short };
+}
 // The whole pipeline in one call: Tidy Mycelium (or another layout), the clean-up, the link routing, the groups and the paths to draw.
 // boxes [{w, h}] as drawn; links [[s, t, kind, nameWidth?]] (kind 2 for a subclass link, 1 otherwise);
 // opts (all optional; docs/DEVELOPER-GUIDE.md lists them with measured trade-offs):
@@ -2605,9 +2840,13 @@ function _ogTidyMycelium(boxes, links, opts) {
 //   start: [{x, y}] positions from your own layout, used with layout "given" (or alone: start implies "given")
 //   cleanUp: false skips the clean-up (default true)
 //   timeLimit: ms of work for this call (default: the library's limit, 1000; see setTimeLimit)
+//   loopRoom: px kept free round a class with a link to itself, on every side, so its loop fits (default 36; 0 = none)
+//   fitNames: true stretches the drawing (every distance between classes, by one factor; classes and text keep their size) by
+//           the least factor that lets every link's name fit on the visible part of its link beside the arrowhead (default
+//           false); fitMax (default 1.6) caps the factor: the names still too long are listed in `fit.short`.
 //   seed, roomy, arrow (px, 0 = no arrowheads), route: options for _ogRouteLinks, keep / exact (keeping a drawing).
 // boxes may carry shape: "circle" | "ellipse" (and r for a circle): the paths then end on that shape, not the box.
-// -> { pos, routes, paths, groups, algo }. pos is the final position of every class: the link routing may push a class
+// -> { pos, routes, paths, groups, algo, fit? (with fitNames: { scale, wanted, short }) }. pos is the final position of every class: the link routing may push a class
 // off a link (settle), so draw the classes at pos, never at the layout's positions, or the paths will miss them.
 function _ogDraw(boxes, links, opts) {
   const o = opts || {};
@@ -2616,28 +2855,41 @@ function _ogDraw(boxes, links, opts) {
   // The placement sees each pair of linked classes once (the widest name and a subclass link win); the routing draws every
   // link. A model browsed as data can repeat a link between two classes a dozen times, which costs the placement time
   // and tells it nothing more.
-  const pairAt = new Map(), lay1 = [];
+  // nameRoom px are added to every name's width for the placement only (room for the arrowhead and a gap, so a name that is
+  // as wide as its link is long does not hide the arrowhead); the routing keeps the real width.
+  const pairAt = new Map(), lay1 = [], nameRoom = o.nameRoom == null ? 16 : o.nameRoom;
   for (const e of links) { const k = Math.min(e[0], e[1]) + "," + Math.max(e[0], e[1]), j = pairAt.get(k);
-    if (j == null) { pairAt.set(k, lay1.length); lay1.push(e.slice()); continue; }
-    const f = lay1[j]; if ((e[3] || 0) > (f[3] || 0)) f[3] = e[3]; if (e[2] === 2) f[2] = 2; }
-  const layLinks = lay1.length < links.length ? lay1 : links;
+    if (j == null) { pairAt.set(k, lay1.length); const c = e.slice(); if (c[3] > 0 && c[0] !== c[1]) c[3] += nameRoom; lay1.push(c); continue; }
+    const f = lay1[j]; if ((e[3] || 0) + nameRoom > (f[3] || 0)) f[3] = e[3] + nameRoom; if (e[2] === 2) f[2] = 2; }
+  // A class with a link to itself needs room for the loop: the placement keeps loopRoom px more round it on every side
+  // (the routing, which draws the loop in that room, sees the real box), and does not see the self-link itself. A class with
+  // several loops gets 11 px more for each further one (up to three more): they stand one outside the other when the border
+  // has no free arcs for them (_OG_LOOP.nestReach).
+  const loopRoom = o.loopRoom == null ? 36 : o.loopRoom, nLoops = new Map(); for (const e of links) if (e[0] === e[1]) nLoops.set(e[0], (nLoops.get(e[0]) || 0) + 1);
+  const hasLoop = new Set(nLoops.keys()), roomOf = (i) => loopRoom + _OG_LOOP.nestReach * Math.min(3, nLoops.get(i) - 1);
+  const layBoxes = loopRoom > 0 && hasLoop.size ? boxes.map((b, i) => (hasLoop.has(i) ? { ...b, w: b.w + 2 * roomOf(i), h: b.h + 2 * roomOf(i) } : b)) : boxes;
+  const layLinks = hasLoop.size ? lay1.filter((e) => e[0] !== e[1]) : lay1.length < links.length ? lay1 : links;
   // keep: an earlier drawing's positions (null for new classes). The new classes are placed round the old ones, then the
   // clean-up and the routing make local moves (old classes move a few percent of the drawing, a redraw about a third).
   // exact: true keeps every old class exactly where it was (no clean-up, the routing moves no class).
   const kind = o.layout || (o.start ? "given" : "tidyMycelium"), lo = { seed: o.seed, roomy: o.roomy };
   if (kind === "given" && !(o.start && o.start.length === boxes.length)) throw new Error('layout "given" needs start: one {x, y} per box');
-  const ex = o.keep && o.exact, lay = o.keep ? { pos: _ogClocked(() => _ogPlaceNew(o.keep, boxes, layLinks)), algo: "keep" }
+  const ex = o.keep && o.exact, lay = o.keep ? { pos: _ogClocked(() => _ogPlaceNew(o.keep, layBoxes, layLinks)), algo: "keep" }
     : kind === "given" ? { pos: o.start.map((p) => ({ x: +p.x || 0, y: +p.y || 0 })), algo: "given" }
     : boxes.length < 2 ? { pos: boxes.map(() => ({ x: 0, y: 0 })), algo: "single" } // the layouts need two classes; an exploration starts from one
-    : kind === "tree" ? { ..._ogClocked(() => _ogTreeLayout(boxes, layLinks, lo)), algo: "tree" }
-    : kind === "compact" ? _ogCompactLayout(boxes, layLinks, lo)
-    : kind === "grouped" ? (_ogGroupedLayout(boxes, layLinks, lo) || _ogCompactLayout(boxes, layLinks, lo))
-    : kind === "auto" ? _ogAutoLayout(boxes, layLinks, lo)
-    : _ogTidyMycelium(boxes, layLinks, { seed: o.seed, prefer: o.prefer, midNames: o.midNames });
-  if (kind === "given") { const N = boxes.map((b) => ({ w: b.w + 16, h: b.h + 12 })); _ogClSeparate(lay.pos, N, 6, 200); } // your layout may let boxes touch
-  const clean = ex || o.cleanUp === false || lay.algo === "tidyMycelium" ? lay.pos : _ogLayoutCleanUp(lay.pos, boxes, layLinks, t0, lay.algo === "tree");
-  const rr = _ogRouteLinks(clean, boxes, links, ex ? { settle: false, ...(o.route || {}) } : o.route);
-  return { pos: rr.pos, routes: rr.routes, paths: _ogRoutePaths(rr.pos, boxes, links, rr.routes, { arrow: o.arrow || 0 }), groups: _ogGroups(boxes.length, links), algo: lay.algo };
+    : kind === "tree" ? { ..._ogClocked(() => _ogTreeLayout(layBoxes, layLinks, lo)), algo: "tree" }
+    : kind === "compact" ? _ogCompactLayout(layBoxes, layLinks, lo)
+    : kind === "grouped" ? (_ogGroupedLayout(layBoxes, layLinks, lo) || _ogCompactLayout(layBoxes, layLinks, lo))
+    : kind === "auto" ? _ogAutoLayout(layBoxes, layLinks, lo)
+    : _ogTidyMycelium(layBoxes, layLinks, { seed: o.seed, prefer: o.prefer, midNames: o.midNames });
+  if (kind === "given") { const N = layBoxes.map((b) => ({ w: b.w + 16, h: b.h + 12 })); _ogClSeparate(lay.pos, N, 6, 200); } // your layout may let boxes touch
+  const clean = ex || o.cleanUp === false || lay.algo === "tidyMycelium" ? lay.pos : _ogLayoutCleanUp(lay.pos, layBoxes, layLinks, t0, lay.algo === "tree");
+  let place = clean, fit = null;
+  if (o.fitNames && !ex && boxes.length > 1) { fit = _ogFitNames(clean, boxes, links, o);
+    if (fit.scale > 1.0005) { let cx = 0, cy = 0; for (const p of clean) { cx += p.x; cy += p.y; } cx /= clean.length; cy /= clean.length;
+      place = clean.map((p) => ({ x: cx + (p.x - cx) * fit.scale, y: cy + (p.y - cy) * fit.scale })); } }
+  const rr = _ogRouteLinks(place, boxes, links, ex ? { settle: false, ...(o.route || {}) } : o.route);
+  return { pos: rr.pos, routes: rr.routes, paths: _ogRoutePaths(rr.pos, boxes, links, rr.routes, { arrow: o.arrow || 0 }), groups: _ogGroups(boxes.length, links), algo: lay.algo, ...(fit ? { fit } : {}) };
 }
 // Where an app that draws each link's name at the middle of the link (midNames) puts the name. Links between the same two classes
 // share one middle, so their names would lie on each other: they are fanned apart instead, each name on its own arc (the middle
@@ -2677,7 +2929,8 @@ const OntologyLayouts = {
   metrics: _ogPlacementMetrics,  // (pos, boxes, links as [{s, t}]) -> straight-line measures with a 3 px margin, as ranked
   score: _ogPlacementScore,      // (metrics) -> number, lower is more readable
   setTimeLimit: _ogSetTimeLimit, // (ms) -> previous limit; default 1000 (the routing keeps at least its time at 1500), on the work clock
-  now: _ogNow                    // () -> ms on the work clock
+  now: _ogNow,                   // () -> ms on the work clock
+  tune: _OG_TUNE                 // settings for experiments and tests (wallCap: a larger wall-clock allowance, so a drawing is the same whatever this computer's load)
 };
 return OntologyLayouts;
 })();
