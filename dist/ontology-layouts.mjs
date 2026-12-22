@@ -2065,14 +2065,18 @@ function _ogRouteRun(pos, items, edges, opts) {
     for (const k of order) {
       const w = E[k].lab, pl = PL[k], len = lens[k], v0 = vis[k][0], vl = vis[k][1] - v0; let best = null;
       const cands = [], isLoop = E[k].s === E[k].t;
-      if (isLoop) { // a loop's name stands beyond its tip (flat, or along the class's border), never on the loop itself
+      if (isLoop) { // a loop's name stands beyond its tip, never on the loop itself
         const ce = P[E[k].s], hw0 = N[E[k].s].w / 2, hh0 = N[E[k].s].h / 2, pt = R[k].ports; let tip = pl[0], dd = -1e9;
         for (const p of pl) { const d = Math.max(Math.abs(p.x - ce.x) - hw0, Math.abs(p.y - ce.y) - hh0); if (d > dd) { dd = d; tip = p; } }
         const bx0 = pt ? ce.x + (pt[0].x + pt[1].x) / 2 : ce.x, by0 = pt ? ce.y + (pt[0].y + pt[1].y) / 2 : ce.y; let nx = tip.x - bx0, ny = tip.y - by0; const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
-        const sh = (pt ? Math.hypot(pt[0].x - pt[1].x, pt[0].y - pt[1].y) / 2 : 12) + H / 2 + 2; let i = 0;
-        for (const orient of rot ? [0, 1] : [0]) for (const sft of [0, 1, -1]) { let ux = 1, uy = 0; if (orient) { ux = -ny; uy = nx; if (ux < 0 || (ux === 0 && uy < 0)) { ux = -ux; uy = -uy; } }
-          const e = Math.abs(nx * ux + ny * uy) * w / 2 + Math.abs(-nx * uy + ny * ux) * H / 2 + 2;
-          cands.push({ along: orient, f: 0.5, side: 0, base: i++ * 0.4, pre: { cx: tip.x + nx * e - ny * sft * sh, cy: tip.y + ny * e + nx * sft * sh, ux, uy } }); }
+        const sh = (pt ? Math.hypot(pt[0].x - pt[1].x, pt[0].y - pt[1].y) / 2 : 12) + H / 2 + 2;
+        // First choice: flat and close, its box 2 px from the tip. Farther out or to a side only when that covers something, and
+        // turned along the class's border only when no flat place is clear (a turned name by a loop reads as no link's name).
+        for (const orient of rot ? [0, 1] : [0]) { let ux = 1, uy = 0; if (orient) { ux = -ny; uy = nx; if (ux < 0 || (ux === 0 && uy < 0)) { ux = -ux; uy = -uy; } }
+          const nu = Math.abs(nx * ux + ny * uy), nv = Math.abs(-nx * uy + ny * ux), e = nu * w / 2 + nv * H / 2 + 2;
+          const near = Math.min(nu > 1e-6 ? (w / 2 + 2) / nu : Infinity, nv > 1e-6 ? (H / 2 + 2) / nv : Infinity);
+          [[near, 0], [e, 0], [e, 1], [e, -1]].forEach(([d, sft], j) => cands.push({ along: orient, f: 0.5, side: 0, base: orient * 4 + j * 0.4,
+            pre: { cx: tip.x + nx * d - ny * sft * sh, cy: tip.y + ny * d + nx * sft * sh, ux, uy } })); }
       } else for (const orient of rot ? [1, 0] : [0]) FR.forEach((f) => { for (const side of sides) cands.push({ along: orient, f, side, base: Math.abs(f - 0.5) * 4 + (side ? 0.6 : 0) + (orient ? 0 : rot ? 0.3 : 0) }); });
       cands.sort((a, b) => a.base - b.base);
       let tried = 0; for (const c of cands) { if (best && (best.cost <= c.base || (best.cost < 8 && ++tried > o.labelTries))) break;

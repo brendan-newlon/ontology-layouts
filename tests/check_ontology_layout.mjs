@@ -31,6 +31,7 @@
 // node tests/check_ontology_layout.mjs            -> "ontology layout clean" or the failures
 // node tests/check_ontology_layout.mjs --self-test -> runs each check on a deliberately broken copy and confirms it fails
 import fs from 'node:fs';
+import vm from 'node:vm';
 const appPath = new URL('../src/ontology-layouts.js', import.meta.url);
 
 function layoutCode(src) {
@@ -499,8 +500,24 @@ function checkNames(L) {
   if (lines > 0.2 * n) bad.push(`${lines} of ${n} names lie on another link's line (20% allowed)`);
   if (along.along > 0.9 * along.flat) bad.push(`names along their links lie on other links' lines ${along.along} times, flat names ${along.flat} times (along should be at most 90% of flat)`);
   bad.push(...checkFit(L, cases.filter((c) => !c.name.includes('loops'))));
+  bad.push(...checkLoopNames(L));
   return bad;
 }
+// 13c. a loop's name stays with its loop: on a class with nothing in the way, whichever side the loop stands on, the name is
+// flat (though names may turn along their links) and close to the loop (its box within 5 px of the drawn path).
+function checkLoopNames(L) {
+  const bad = [], D = [{ w: 112, h: 34 }, { w: 80, h: 24 }], NAMES = [40, 100, 160];
+  for (const [dx, dy] of [[0, 300], [300, 0], [0, -300], [-300, 0], [220, 220], [-220, 220], [220, -220], [-220, -220]]) for (const w of NAMES) {
+    const d = L.api.draw(D, [[0, 0, 1, w], [0, 1, 1]], { layout: 'given', start: [{ x: 0, y: 0 }, { x: dx, y: dy }], route: { labelRotate: true } });
+    const lb = d.routes[0].label, p = d.paths[0].points; let gap = Infinity;
+    for (let i = 1; i < p.length; i++) for (let t = 0; t <= 1; t += 0.02) { const x = p[i - 1].x + t * (p[i].x - p[i - 1].x), y = p[i - 1].y + t * (p[i].y - p[i - 1].y), c = Math.cos(-lb.angle), s = Math.sin(-lb.angle), u = (x - lb.x) * c - (y - lb.y) * s, v = (x - lb.x) * s + (y - lb.y) * c;
+      gap = Math.min(gap, Math.hypot(Math.max(0, Math.abs(u) - lb.w / 2), Math.max(0, Math.abs(v) - lb.h / 2))); }
+    if (lb.angle !== 0) bad.push(`loop name, neighbor at (${dx}, ${dy}), ${w} px: turned though a flat place is free`);
+    if (gap > 5) bad.push(`loop name, neighbor at (${dx}, ${dy}), ${w} px: ${gap.toFixed(1)} px from its loop (5 allowed)`);
+  }
+  return bad;
+}
+
 // 13b. fitNames: the drawing is stretched, every distance between classes by one factor, by the least factor that gives every
 //   name its length (the name, the arrowhead zone of 12 px and a 4 px gap on the part of its link between the two class borders),
 //   up to fitMax. Judged on the drawn paths: with room to stretch (fitMax 4) every link with a name, not one of several between
@@ -572,13 +589,26 @@ function checkCurve(L) {
   if (process.env.CHECK_VERBOSE) console.log('curve:', loops, 'loops,', moved, 'names moved,', kept, 'clear names kept');
   return bad;
 }
+// 15. site: the site builder's Markdown converter finishes on any line and turns every heading level into a heading.
+function checkSite(builder) {
+  const from = builder.indexOf('function markdown(md) {'), to = builder.indexOf('// ---------- a drawing of one graph');
+  if (from < 0 || to < 0) return ['the Markdown converter is not where the check looks for it'];
+  const md = vm.runInNewContext(`const esc = (t) => t, inline = (t) => t, slug = (t) => t; (${builder.slice(from, to)})`), bad = [];
+  for (const line of ['#### four', '##### five', '#tag', '####']) {
+    let out; try { out = vm.runInNewContext('md(text)', { md, text: `before\n\n${line}\nafter` }, { timeout: 500 }); } catch (err) { bad.push(`the converter did not finish on "${line}": ${err.message.slice(0, 60)}`); continue; }
+    if (/^#+ /.test(line) && !/<h[45] /.test(out)) bad.push(`"${line}" is not a heading`);
+  }
+  return bad;
+}
 function runAll(code, lab = labSrc, gs = graphsSrc) {
   const out = { clock: checkClock(code) }, L = load(code);
+  if (process.env.ONLY === 'site') return { site: checkSite(siteSrc) };
   if (process.env.ONLY) { const one = { loops: checkLoops, names: checkNames, curve: checkCurve }[process.env.ONLY]; if (one) return { clock: out.clock, [process.env.ONLY]: one(L) }; } // ONLY=loops: the loop checks alone
-  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.names = checkNames(L); out.curve = checkCurve(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab);
+  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.names = checkNames(L); out.curve = checkCurve(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab); out.site = checkSite(siteSrc);
   return out;
 }
 
+const siteSrc = fs.readFileSync(new URL('../tools/build_site.mjs', import.meta.url), 'utf8');
 const src = fs.readFileSync(appPath, 'utf8'), code = layoutCode(src);
 if (process.argv.includes('--self-test')) {
   // each fixture breaks one thing; the matching check must report it
@@ -609,6 +639,8 @@ if (process.argv.includes('--self-test')) {
     ['names', 'fitNames that never stretches', once(code, 'if (fit.scale > 1.0005) {', 'if (fit.scale > 1e9) {')],
     ['names', 'fitNames that ignores its cap', once(code, 'const scale = Math.min(want, max);', 'const scale = want;')],
     ['names', 'fitNames that leaves out the arrowhead zone and the gap', once(code, 'n: e[3] + (tot - e[3]) / 2 + arrow + gap }', 'n: e[3] + (tot - e[3]) / 2 }')],
+    ['names', 'a loop\'s name placed out by its half width, not close', once(code, 'const near = Math.min(', 'const near = e || Math.min(')],
+    ['names', 'a loop\'s name turned as readily as flat', once(code, 'base: orient * 4 + j * 0.4,', 'base: (1 - orient) * 4 + j * 0.4,')],
     ['curve', 'the loop curve left out of OntologyLayouts', code.replace('loopCurve: _ogLoopCurve,', '')],
     ['curve', 'loop ends left on the box of an oval class', once(code, 'return { x: p.x / k, y: p.y / k };', 'return { x: p.x, y: p.y };')],
     ['curve', 'control points solved as for one cubic curve, so the loop overshoots its path', once(code, 'reach: Math.max(_ogQuadReach(a, c1, m, ux, uy), _ogQuadReach(m, c2, b, ux, uy))', 'reach: (a.x + b.x) / 8 * ux + (a.y + b.y) / 8 * uy + 0.75 * (m.x * ux + m.y * uy)')],
@@ -655,12 +687,14 @@ if (process.argv.includes('--self-test')) {
     ['opened', 'opened graphs written to the storage', graphsSrc.replace("register(key, MEM[key]); return key;", "register(key, MEM[key]); set(KEY, MEM); return key;")],
     ['opened', 'what an earlier version stored left in the storage', graphsSrc.replace("try { localStorage.removeItem(KEY); Object.keys(localStorage)", "try { Object.keys(localStorage)")],
     ['opened', 'the Lab stores its notes on opened graphs', labSrc.replace("if (!MODELS[R.key] || !MODELS[R.key].imported) try { localStorage.setItem('playback-notes:'", "try { localStorage.setItem('playback-notes:'")],
+    ['site', 'a paragraph that takes no line stalls the converter', once(once(siteSrc, 'const buf = [L[i++]];', 'const buf = [];'), '```|#{1,6} |', '```|#|')],
+    ['site', 'fourth-level headings unknown', once(siteSrc, '#{1,6}) (.*)$/.exec(l)', '#{1,3}) (.*)$/.exec(l)')],
   ];
   let ok = true;
   for (const [check, what, broken] of fixtures) {
     if (process.env.ONLY && process.env.ONLY !== check) continue; // ONLY=loops node tests/check_ontology_layout.mjs --self-test: one check's fixtures
     if (broken === code || broken === labSrc || broken === graphsSrc) { console.log('FIXTURE NOT APPLIED:', what); ok = false; continue; }
-    let res; try { res = check === 'lab' ? checkLab(broken) : check === 'opened' ? (broken.includes('LayoutGraphs') && !broken.includes('<html') ? checkOpened(broken, labSrc) : checkOpened(graphsSrc, broken)) : runAll(broken)[check]; } catch (err) { res = ['threw: ' + err.message]; }
+    let res; try { res = check === 'site' ? checkSite(broken) : check === 'lab' ? checkLab(broken) : check === 'opened' ? (broken.includes('LayoutGraphs') && !broken.includes('<html') ? checkOpened(broken, labSrc) : checkOpened(graphsSrc, broken)) : runAll(broken)[check]; } catch (err) { res = ['threw: ' + err.message]; }
     console.log(res.length ? 'fires' : 'MISSED', '-', check, '-', what);
     if (!res.length) ok = false;
   }
