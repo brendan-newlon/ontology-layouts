@@ -17,6 +17,7 @@ sensitive  added or removed lines that need a recorded review before they reach 
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,8 +25,9 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+DIFF = ("diff", "--text", "--no-ext-diff", "-U0")   # as text whatever .gitattributes says
 ZERO = re.compile(r"^0+$")
-GUARDS = re.compile(r"^(?:tools/gates\.(?:py|json)|\.githooks/)")   # a change to these can switch the rest off
+GUARDS = re.compile(r"^(?:tools/gates\.(?:py|json)|\.githooks/|\.gitattributes)")   # a change to these can switch the rest off
 SECRETS = [
     ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     ("cloud access key", r"\bAKIA[0-9A-Z]{16}\b"),
@@ -100,7 +102,7 @@ def reviewed(cfg, base, tip):
         f = Path(line[9:]) / "_temp" / "review.json" if line.startswith("worktree ") else None
         if f and f.exists():
             head = json.loads(f.read_text(encoding="utf-8")).get("head", "")
-            if ancestor(head, tip) and not ancestor(head, base) and not sensitive(cfg, git("diff", "-U0", head, tip)):
+            if ancestor(head, tip) and not ancestor(head, base) and not sensitive(cfg, git(*DIFF, head, tip)):
                 return True
     return False
 
@@ -127,8 +129,12 @@ def main():
     if a == "--self-test":
         return self_test()
     if a == "--install":
-        git("config", "core.hooksPath", ".githooks")
-        print("git now runs .githooks for this repository and its worktrees")
+        # Copied beside the repository's own data: a folder on an older branch has no .githooks, and git skips a missing one silently.
+        home = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()) / "gate-hooks"
+        shutil.copytree(ROOT / ".githooks", home, dirs_exist_ok=True)
+        git("config", "core.hooksPath", home.as_posix())
+        git("config", "gates.trunk", config().get("trunk", "main"))
+        print(f"git now runs the gates for this repository and all its worktrees ({home})")
         return 0
     if a == "--record-review":
         if len(sys.argv) < 3 or len(sys.argv[2]) < 20:
@@ -141,7 +147,7 @@ def main():
     if a in ("--commit", "--merge"):
         on_trunk = git("symbolic-ref", "--short", "-q", "HEAD", check=False).strip() == trunk
         tip = incoming()   # "git commit" also finishes a merge that a hook stopped: on the trunk that is still the merge gate
-        bad = judge(cfg, "HEAD", tip, git("diff", "--cached", "-U0"), "merge" if on_trunk and (a == "--merge" or tip != "HEAD") else "commit")
+        bad = judge(cfg, "HEAD", tip, git(*DIFF, "--cached"), "merge" if on_trunk and (a == "--merge" or tip != "HEAD") else "commit")
     elif a == "--push":
         bad = []
         for line in sys.stdin.read().splitlines():
@@ -150,7 +156,7 @@ def main():
                 continue
             if p[2] != f"refs/heads/{trunk}":   # any other branch leaves this computer too: no secrets in it
                 if cfg.get("scan_secrets", True):
-                    bad += secret_hits(git("log", "-p", "-U0", "--format=", p[1], "--not", "--remotes"))
+                    bad += secret_hits(git("log", "-p", "--text", "--no-ext-diff", "-U0", "--format=", p[1], "--not", "--remotes"))
                 continue
             if ZERO.match(p[3]):
                 continue
@@ -159,7 +165,9 @@ def main():
             elif git("rev-parse", "HEAD").strip() != p[1]:
                 bad.append(f"push {trunk} from a checkout that has it, so that what is tested is what is pushed")
             else:
-                bad += judge(cfg, p[3], p[1], git("diff", "-U0", p[3], p[1]), "merge")
+                if cfg.get("scan_secrets", True):   # also one that was added and taken out again
+                    bad += secret_hits(git("log", "-p", "--text", "--no-ext-diff", "-U0", "--format=", p[1], "^" + p[3]))
+                bad += judge(cfg, p[3], p[1], git(*DIFF, p[3], p[1]), "merge")
     else:
         raise SystemExit(__doc__)
     for b in bad:
