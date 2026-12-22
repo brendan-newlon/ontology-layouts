@@ -578,6 +578,8 @@ function checkCurve(L) {
       for (const [nw, angle] of [[30, 0], [90, 0], [90, 0.9], [160, -1.3], [60, Math.PI / 2]]) for (let i = 0; i <= 800; i += 80) for (const [ox, oy] of [[0, 0], [nw / 3, 6], [-5, -8]]) {
         const nm = { x: q[i].x + ox, y: q[i].y + oy, w: nw, h: 14, angle }, r = A.loopNameSpot(cu, nm), at = { x: r.x, y: r.y, w: nw, h: 14, angle: r.angle };
         if (covers(q, at)) { bad.push(`${tag}: a name ${nw} px wide at angle ${angle.toFixed(1)} is left on the curve`); return; }
+        // as close as it can be: a step back toward the tip and the curve would cross it
+        if (r.moved) { const bx = r.x - cu.mid.x, by = r.y - cu.mid.y, bl = Math.hypot(bx, by); if (bl > 8 && !covers(q, { ...at, x: r.x - 8 * bx / bl, y: r.y - 8 * by / bl })) { bad.push(`${tag}: a moved name is farther from its loop than it needs to be`); return; } }
         if (r.moved) { moved++; if (Math.min(...q.map((p) => Math.hypot(p.x - r.x, p.y - r.y))) > nw / 2 + 30) { bad.push(`${tag}: a moved name ends up far from its loop`); return; } if (angle === 0 && r.angle !== 0) { bad.push(`${tag}: a flat name was turned`); return; } }
       }
       const clear = { x: c.x - 500, y: c.y - 500, w: 60, h: 14, angle: 0.4 }, r = A.loopNameSpot(cu, clear); kept++;
@@ -646,7 +648,8 @@ if (process.argv.includes('--self-test')) {
     ['curve', 'control points solved as for one cubic curve, so the loop overshoots its path', once(code, 'reach: Math.max(_ogQuadReach(a, c1, m, ux, uy), _ogQuadReach(m, c2, b, ux, uy))', 'reach: (a.x + b.x) / 8 * ux + (a.y + b.y) / 8 * uy + 0.75 * (m.x * ux + m.y * uy)')],
     ['curve', 'a path cut for an arrowhead drawn to where it was cut', once(code, 'if (!Array.isArray(path) && path.tip)', 'if (false)')],
     ['curve', 'a loop\'s name left on the curve', once(code, 'if (!curve || !_ogNameOnCurve(curve, name, pad))', 'if (true)')],
-    ['curve', 'a moved name put at the tip itself', once(code, 'const ext = beyond + Math.abs', 'const ext = 0 * Math.abs')],
+    ['curve', 'a moved name sent out by its whole half width', once(code, 'let at = spot(far); for (let ext = 0; ext < far;', 'let at = spot(far); for (let ext = far; ext < far;')],
+    ['curve', 'a moved name put at the tip itself', once(code, 'let at = spot(far); for (let ext = 0; ext < far;', 'let at = spot(0); for (let ext = 0; ext < 0;')],
     ['curve', 'a name moved though the curve is clear of it', once(code, '!_ogNameOnCurve(curve, name, pad))', 'false)')],
     ['loops', 'no room grown for a class with several loops', once(code, '_OG_LOOP.nestReach * Math.min(3, nLoops.get(i) - 1)', '0')],
     ['routes', 'bends kept even when they make things worse', code.replace('if (r.c < best.c - 0.5) { best = r; bestW = w; }', 'if (r.c > best.c) { best = r; bestW = w; }').replace('if (bestW !== b.way && best.c < c0 - 0.5) {', 'if (bestW !== b.way) {')],

@@ -3000,8 +3000,11 @@ function _ogLoopNameSpot(curve, name, opts) {
   let ux = 1, uy = 0; if (Math.abs(angle) > 0.05) { ux = -ny; uy = nx; if (ux < 0 || (ux === 0 && uy < 0)) { ux = -ux; uy = -uy; } }
   // the curve's farthest point along (nx, ny): with the whole name beyond it, the two cannot meet
   let beyond = 0; for (const [p0, p1, p2] of [[curve.start, curve.c1, curve.mid], [curve.mid, curve.c2, curve.end]]) beyond = Math.max(beyond, _ogQuadReach(p0, p1, p2, nx, ny) - (curve.mid.x * nx + curve.mid.y * ny));
-  const ext = beyond + Math.abs(nx * ux + ny * uy) * name.w / 2 + Math.abs(-nx * uy + ny * ux) * name.h / 2 + pad + 0.5;
-  return { x: curve.mid.x + nx * ext, y: curve.mid.y + ny * ext, angle: Math.atan2(uy, ux), moved: true };
+  const far = beyond + Math.abs(nx * ux + ny * uy) * name.w / 2 + Math.abs(-nx * uy + ny * ux) * name.h / 2 + pad + 0.5;
+  // ...but no farther than needed: out from the tip in small steps to the first place the curve is clear of it
+  const spot = (ext) => ({ x: curve.mid.x + nx * ext, y: curve.mid.y + ny * ext, w: name.w, h: name.h, angle: Math.atan2(uy, ux) });
+  let at = spot(far); for (let ext = 0; ext < far; ext += 1.5) { const q = spot(ext); if (!_ogNameOnCurve(curve, q, pad)) { at = q; break; } }
+  return { x: at.x, y: at.y, angle: at.angle, moved: true };
 }
 // Loaded as a script, this is the library's one global; as a module, import it (see README, "Using the code").
 const OntologyLayouts = {
