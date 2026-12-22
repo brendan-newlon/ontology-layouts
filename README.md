@@ -27,6 +27,7 @@ Same input, same drawing on any computer: time limits count units of work, not w
 |---|---|
 | `src/ontology-layouts.js` | The layouts and the clean-up: plain JavaScript, no dependencies. |
 | `dist/` | What an app loads, built from the source by `tools/build_dist.mjs`: `ontology-layouts.mjs` (ES module), `ontology-layouts.js` (script tag, CommonJS, AMD) and `ontology-layouts.d.ts` (types, written by hand). |
+| `benchmarked/` | The library exactly as the benchmarks measured it (commit `0c948e3`); [docs/BENCHMARKED-VERSION.md](docs/BENCHMARKED-VERSION.md) lists what changed in `dist/` since and how far the drawings drifted. |
 | `docs/DEVELOPER-GUIDE.md` | Using the layouts in an app: one call, your own node shapes, where it goes, every option with its measured cost, graph size, your own layout with our clean-up. |
 | `index.html`, `site-nav.js` | The one-page site: each page in a frame kept alive (introduction, playback, lab, how it was built, benchmarks, developer guide), switched from the menu at the top left; `index.html#page:section` opens a section. `tools/build_site.mjs` builds `docs/INTRO.html` and `docs/DEVELOPER-GUIDE.html`; `tools/layout-bench/build_doc_html.mjs` builds the benchmarks page and `docs/STORY.html` (how the layouts work, how the clean-up was taught, with the lab and the teaching sessions, prior work, what did not work) from one template. |
 | `docs/ONTOLOGY-LAYOUT-ALGORITHMS.md` | Summary of the algorithms and results. |

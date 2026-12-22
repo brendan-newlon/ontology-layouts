@@ -106,6 +106,8 @@ Your styling, selection, menus, data and the rest of your rendering stay as they
 | `layout` | `'tidyMycelium'` | Tidy Mycelium: the core in closely linked groups, the parts hanging off it in the open space round them, the clean-up, then the empty space taken in. `'given'`: your positions, see `start`. The earlier layouts (`'auto'`, `'compact'`, `'grouped'`, `'tree'`) are described under [Best Read and the earlier layouts](#best-read-and-the-earlier-layouts). |
 | `prefer` | `'fewer-problems'` | What matters most to you. `'fewer-problems'`: the fewest crossed links and links through nodes. `'smaller'`: drawings about a quarter smaller, with about 9% more problems. `'faster'`: about 40% less time, with about 6% more problems and drawings about a quarter larger. See [What to expect](#what-to-expect). |
 | `nameRoom` | `16` | Px added to every name's width for the placement only, so a link is long enough for its name, the arrowhead and a gap. `0`: the width as given. |
+| `fitNames` | `false` | Stretch the drawing (every distance between classes, by one factor; classes and text keep their size) by the least factor that gives every name room on the visible part of its link beside the arrowhead. `draw()` then returns `fit: { scale, wanted, short }`. It costs area: on 17 test drawings with a name of 6 to 23 letters on every link, a factor of 1.4 took names over a class from 22 to 1 and names on another link's line from 42 to 3, in drawings 1.8 times as large; it is not needed where the layout already has room (`docs/LINK-NAMES.md`). |
+| `fitMax` | `1.6` | The most `fitNames` stretches. Names still too long after that are counted in `fit.short` and have `label.clear: false`. |
 | `midNames` | none | If your app draws each link's name at the middle of the link (instead of where the routing places it), the name's height in px. The last step, which takes in the empty space, then never makes a name cover a node or another name. Give each link its `nameWidth` too: the layout leaves that much room along the link. Links between the same two nodes share one middle, so their names would lie on each other: place every name with `nameSpots(pos, boxes, links, { midNames })` (below), never at a bare midpoint. |
 | `start` | none | Your own positions, one `{x, y}` per box. Implies `layout: 'given'`: overlaps are removed, then the clean-up and the routing run. |
 | `cleanUp` | `true` | `false` skips the clean-up after your own positions (`start`) or a kept drawing (`keep`). Tidy Mycelium always runs its own clean-up. |
@@ -158,7 +160,9 @@ If you draw names along their links (the text turned to follow the link), pass `
 
 The layout keeps room for names: each name's width counts `nameRoom` (16) px wider when classes are placed, room for the arrowhead and a gap, so a link is not drawn shorter than its name. `midNames` stays what it was: the last step, which takes in empty space, never makes a name at the middle of its link cover a node or another name.
 
-Measured on 17 test drawings with names up to 130 px wide (1,105 links) in `docs/LINK-NAMES.md`.
+The name of a self-link stands beyond the tip of its loop (flat, or along the class's border), never on the loop itself.
+
+Measured on 17 test drawings with names up to 130 px wide (1,105 links) in `docs/LINK-NAMES.md`, with the cost of `fitNames`.
 
 ### What to expect
 

@@ -471,7 +471,9 @@ function nameViolations(L, D, edges, d, tag, rotate) {
     let onName = false; for (let j = 0; j < m; j++) if (j !== k && box[j] && obbHit(b, box[j])) { onName = true; if (j > k) overName.push(k); if (r.label.clear && d.routes[j].label.clear) lies.push(k); }
     if (r.label.clear && onClass) lies.push(k); if (onClass) over.push(k);
     let onLine = false; for (let j = 0; j < m && !onLine; j++) { if (j === k) continue; const p = d.paths[j].points; for (let i = 0; i < p.length - 1 && !onLine; i++) { const l = Math.hypot(p[i + 1].x - p[i].x, p[i + 1].y - p[i].y), n = Math.max(1, Math.ceil(l / 2)); for (let s = 0; s <= n; s++) if (inObb(b, p[i].x + (p[i + 1].x - p[i].x) * s / n, p[i].y + (p[i + 1].y - p[i].y) * s / n)) { onLine = true; break; } } }
-    if (onLine) lines.push(k); }
+    if (onLine) lines.push(k);
+    if (edges[k][0] === edges[k][1]) { const p = d.paths[k].points; let on = false; for (let i = 0; i < p.length - 1 && !on; i++) { const l = Math.hypot(p[i + 1].x - p[i].x, p[i + 1].y - p[i].y), n = Math.max(1, Math.ceil(l / 2)); for (let s = 0; s <= n; s++) if (inObb(b, p[i].x + (p[i + 1].x - p[i].x) * s / n, p[i].y + (p[i + 1].y - p[i].y) * s / n)) { on = true; break; } }
+      if (on) bad.push(`${tag}: link ${k}: the name of a loop lies on the loop itself`); } }
   for (let k = 0; k < m; k++) { const p = d.paths[k].points; let len = 0; for (let i = 1; i < p.length; i++) len += Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
     let hidden = false; for (let s = Math.max(0, len - 10); s <= len && !hidden; s += 1) { let a = 0, q = null; for (let i = 1; i < p.length; i++) { const l = Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y); if (a + l >= s || i === p.length - 1) { const u = l ? Math.min(1, (s - a) / l) : 0; q = { x: p[i - 1].x + (p[i].x - p[i - 1].x) * u, y: p[i - 1].y + (p[i].y - p[i - 1].y) * u }; break; } a += l; }
       for (let j = 0; j < m; j++) if (box[j] && q && inObb(box[j], q.x, q.y)) { hidden = true; break; } }
@@ -486,6 +488,7 @@ function checkNames(L) {
   { const fx = JSON.parse(fs.readFileSync(new URL('./fixtures/long-names-model.json', import.meta.url), 'utf8')), idx = new Map(fx.nodes.map((n, i) => [n.id, i]));
     cases.push({ name: 'captured model', D: fx.nodes.map((n) => ({ w: n.w, h: n.h })), edges: fx.edges.map((e) => [idx.get(e.s), idx.get(e.t), e.type === 'subclass' ? 2 : 1, e.nw]), layouts: ['tidyMycelium', 'auto', 'given'] }); }
   for (const [i, m] of [model(11, 30, 22), model(12, 45, 30)].entries()) { const D = m.D.map((b, j) => ({ w: Math.max(b.w, 110), h: 24 + 6 * (j % 6) })); cases.push({ name: `model ${i}`, D, edges: m.edges.map((e, k) => [...e, 30 + ((k * 37) % 96)]), layouts: ['tidyMycelium', 'auto'] }); }
+  { const fx = cases[0], loops = []; [3, 3, 10, 6, 14].forEach((v, i) => loops.push([v, v, i % 2 ? 1 : 2, 40])); cases.push({ name: 'captured model with loops', D: fx.D, edges: [...fx.edges, ...loops], layouts: ['tidyMycelium'] }); }
   let n = 0, over = 0, lines = 0, onNames = 0; const along = { flat: 0, along: 0 };
   for (const cs of cases) for (const layout of cs.layouts) for (const rotate of [false, true]) {
     const o = { seed: 1, layout, midNames: 14, arrow: 0, route: { labelRotate: rotate } }; if (layout === 'given') o.start = cs.D.map((_, i) => ({ x: (i % 6) * 190 + ((i * 37) % 23), y: Math.floor(i / 6) * 110 + ((i * 53) % 29) }));
@@ -494,6 +497,30 @@ function checkNames(L) {
   if (over > 0.08 * n) bad.push(`${over} of ${n} names lie over a class (8% allowed)`);
   if (lines > 0.2 * n) bad.push(`${lines} of ${n} names lie on another link's line (20% allowed)`);
   if (along.along > 0.9 * along.flat) bad.push(`names along their links lie on other links' lines ${along.along} times, flat names ${along.flat} times (along should be at most 90% of flat)`);
+  bad.push(...checkFit(L, cases.filter((c) => !c.name.includes('loops'))));
+  return bad;
+}
+// 13b. fitNames: the drawing is stretched, every distance between classes by one factor, by the least factor that gives every
+//   name its length (the name, the arrowhead zone of 12 px and a 4 px gap on the part of its link between the two class borders),
+//   up to fitMax. Judged on the drawn paths: with room to stretch (fitMax 4) every link with a name, not one of several between
+//   the same two classes, is at least name + 12 px long between its class borders (a port may shave a few px off the 16 asked for) and no name is left unclear; the factor
+//   never passes fitMax; a drawing without the option is not stretched; the stretched drawing is as much larger as the factor says.
+function checkFit(L, cases) {
+  const bad = [];
+  for (const cs of cases) { const o = { seed: 1, layout: 'tidyMycelium', midNames: 14, arrow: 0, route: { labelRotate: true } }, base = L.api.draw(cs.D, cs.edges, o), tag = cs.name;
+    if (base.fit) bad.push(`${tag}: a drawing made without fitNames carries a fit`);
+    const big = L.api.draw(cs.D, cs.edges, { ...o, fitNames: true, fitMax: 4 }), cap = L.api.draw(cs.D, cs.edges, { ...o, fitNames: true, fitMax: 1.15 });
+    if (!big.fit || big.fit.scale > 4 + 1e-9) bad.push(`${tag}: fitNames with fitMax 4 gave a factor ${big.fit && big.fit.scale}`);
+    if (!cap.fit || cap.fit.scale > 1.15 + 1e-9) bad.push(`${tag}: fitNames with fitMax 1.15 gave a factor ${cap.fit && cap.fit.scale} (the cap is 1.15)`);
+    if (big.fit && big.fit.short) bad.push(`${tag}: fitNames with room to stretch left ${big.fit.short} links too short for their names`);
+    const pairs = new Map(); cs.edges.forEach((e, k) => { const g = Math.min(e[0], e[1]) + ',' + Math.max(e[0], e[1]); pairs.set(g, (pairs.get(g) || 0) + 1); });
+    let short = 0, one = 0; cs.edges.forEach((e, k) => { if (e[0] === e[1] || !(e[3] > 0) || pairs.get(Math.min(e[0], e[1]) + ',' + Math.max(e[0], e[1])) > 1) return; one++; const p = big.paths[k].points; let len = 0; for (let i = 1; i < p.length; i++) len += Math.hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y); if (len < e[3] + 12) short++; });
+    if (short) bad.push(`${tag}: ${short} of ${one} single links are shorter than their name plus the 12 px arrowhead zone after fitNames (stretched ${big.fit.scale.toFixed(2)})`);
+    const unclear = (d) => d.routes.filter((r, k) => r.label && cs.edges[k][0] !== cs.edges[k][1] && !r.label.clear).length;
+    if (unclear(big) > Math.ceil(0.02 * cs.edges.length)) bad.push(`${tag}: ${unclear(big)} names still unclear after fitNames with room to stretch (${Math.ceil(0.02 * cs.edges.length)} allowed)`);
+    if (big.fit && big.fit.scale > 1.02) { const ext = (d) => { const xs = d.pos.map((q) => q.x), ys = d.pos.map((q) => q.y); return Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)); };
+      const r = ext(big) / ext(base); if (Math.abs(r - big.fit.scale) > 0.12 * big.fit.scale) bad.push(`${tag}: stretched by ${big.fit.scale.toFixed(2)} but the drawing is ${r.toFixed(2)} times as large`); }
+  }
   return bad;
 }
 function runAll(code, lab = labSrc, gs = graphsSrc) {
@@ -529,6 +556,10 @@ if (process.argv.includes('--self-test')) {
     ['names', 'names marked clear whatever they cover', once(code, 'clear: best.cost - best.c.base < 1.9,', 'clear: true,')],
     ['names', 'names always flat, though asked along the link', once(code, 'rot = !!o.labelRotate,', 'rot = false,')],
     ['names', 'no room kept in the layout for names and arrowheads', once(code, 'o.nameRoom == null ? 16 : o.nameRoom', '0')],
+    ['names', 'a loop\'s name on the loop itself', once(once(code, 'if (isLoop) { //', 'if (false) { //'), 'cost += g === k ? 10 : 1.5', 'cost += g === k ? 0 : 1.5')],
+    ['names', 'fitNames that never stretches', once(code, 'if (fit.scale > 1.0005) {', 'if (fit.scale > 1e9) {')],
+    ['names', 'fitNames that ignores its cap', once(code, 'const scale = Math.min(want, max);', 'const scale = want;')],
+    ['names', 'fitNames that leaves out the arrowhead zone and the gap', once(code, 'n: e[3] + (tot - e[3]) / 2 + arrow + gap }', 'n: e[3] + (tot - e[3]) / 2 }')],
     ['loops', 'no room grown for a class with several loops', once(code, '_OG_LOOP.nestReach * Math.min(3, nLoops.get(i) - 1)', '0')],
     ['routes', 'bends kept even when they make things worse', code.replace('if (r.c < best.c - 0.5) { best = r; bestW = w; }', 'if (r.c > best.c) { best = r; bestW = w; }').replace('if (bestW !== b.way && best.c < c0 - 0.5) {', 'if (bestW !== b.way) {')],
     ['routes', 'the routing checks not counted on the work clock', code.replace('_ogWorkN[2] += 14 * (n + m) + pl.length * 28; _ogWorkN[5]++;', '').replace('_ogClSegX(a, b, cc, d)', '_ogFreeX(a, b, cc, d)').replace('if (_ogClSegBox(ax, ay, bx, by, hw, hh)) return true;', 'if (_ogFreeBox(ax, ay, bx, by, hw, hh)) return true;')

@@ -39,6 +39,28 @@ Four things, three in the library and one in how the names were drawn.
 
 What an app does: pass the measured text width of each name as `nameWidth`, set `route.labelRotate` if it turns names along their links, and draw each name at `routes[k].label` (`x`, `y`, `angle`). Names that have `clear: false` (about 3 in 100 here) belong to links shorter than the name: draw them smaller, shortened or without the background.
 
+## Names of loops
+
+The name of a self-link used to lie on the middle of its loop and hide it. It now stands beyond the loop's tip (flat, or along the class's border with `labelRotate`), on the side that covers least, and is judged like the other names (no class, no other name, no arrowhead) plus: no name on its own loop (check 13).
+
+## Names that do not fit: `fitNames`
+
+A name wider than the visible part of its link (minus the 12 px arrowhead zone and a 4 px gap) cannot stand on it without covering a class corner or the arrowhead. The layout already counts each name 16 px wider and keeps room for it, so on ordinary models this is rare (about 3 names in 100 with a name on every link). For the rest the library can stretch the whole drawing: `fitNames: true` multiplies every distance between class centers by one factor, the least one that gives every name its length, up to `fitMax` (default 1.6). Boxes and text keep their size. Along a straight link the visible length is `s·D − c` (D the distance of the centers, c what the two boxes take of it; c does not change with s), so the factor is closed-form per link and costs nothing; several names between one pair of classes count half of each further name's width. `draw()` returns `fit: { scale, wanted, short }`.
+
+The same 17 drawings (names of 6 to 23 letters on every link, along the links):
+
+| `fitMax` | names over a class | on another link's line | names not clear | area of the drawings |
+|---|---|---|---|---|
+| off (default) | 22 | 42 | 26 | 1.00 |
+| 1.2 | 7 | 12 | 8 | 1.42 |
+| 1.4 | 1 | 3 | 2 | 1.78 |
+| 1.6 | 1 | 3 | 1 | 2.00 |
+| 3 | 0 | 3 | 0 | 2.12 |
+
+Area is the bounding box of the classes, summed over the drawings; a factor of 1.4 is a 1.4 times wider and taller drawing. The 17 drawings are the harshest case (every link named, many names wider than the links the layout would otherwise draw). On a 26-class model with about a third of its names stretched to 150–260 px, the layout alone leaves every name clear and fitNames only adds ×1.6 for no gain: the option is for models where the layout cannot make room. It is off by default so drawings stay as they were.
+
+Time: the stretch itself is one pass over the links. With it the name step is faster (more room): 2.0 / 10.5 / 177 ms at 160 / 510 / 1,217 classes against 2.8 / 37 / 269 ms without; whole drawings 1,145 / 1,535 / 4,849 ms against 1,094 / 1,565 / 4,939 ms.
+
 ## Time
 
 `tools/layout-bench/name-time.cjs`: random linked models (boxes 110 to 230 px wide, names 40 to 130 px) on a shared computer, minimum of three runs (two at 1,217 classes). The name step is the route step with names minus without names.
@@ -57,5 +79,6 @@ Check 13 of `tests/check_ontology_layout.mjs` (`ONLY=names`) draws the captured 
 
 ## Open
 
-- A name wider than its link is long cannot be drawn clear of the classes at the ends and of the arrowhead at once; the arrowhead wins and the name covers a corner of a class (about 3 in 100 names here). More room would need a roomier layout (`nameRoom` up to 32 gave 19 over a class instead of 22, in drawings 5% larger).
+- A name wider than its link is long cannot be drawn clear of the classes at the ends and of the arrowhead at once; the arrowhead wins and the name covers a corner of a class (about 3 in 100 names with a name on every link). `fitNames` makes room at the price of area; what an app does with a name that stays unclear (`label.clear: false`, `fit.short`) is its choice: show it shortened or smaller, or in full on hover.
+- One factor for the whole drawing means one outlier name stretches everything up to `fitMax`. A cheaper rule (stretch to the 95th percentile, put the outliers beside their links) is not built.
 - `midNames` still describes flat names at the midpoint of the class centers; an app that draws every name at the middle of its link should use `routes[k].label` instead.

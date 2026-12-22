@@ -16,7 +16,7 @@ for (const N of SIZES) {
   for (let i = 0; i < N; i++) boxes.push({ w: 110 + Math.floor(r() * 120), h: 24 + Math.floor(r() * 60) });
   for (let i = 1; i < N; i++) links.push([i, Math.floor(r() * i), r() < 0.3 ? 2 : 1, 40 + Math.floor(r() * 90)]);
   for (let k = 0; k < N * 0.6; k++) { const a = Math.floor(r() * N), b = Math.floor(r() * N); if (a !== b) links.push([a, b, 1, 40 + Math.floor(r() * 90)]); }
-  const bare = links.map((l) => [l[0], l[1], l[2], 0]), o = { seed: 1, layout: 'tidyMycelium', midNames: 14, route: ROUTE };
+  const bare = links.map((l) => [l[0], l[1], l[2], 0]), o = { seed: 1, layout: 'tidyMycelium', midNames: 14, route: ROUTE, ...(process.env.DRAWOPT ? JSON.parse(process.env.DRAWOPT) : {}) };
   const reps = N > 600 ? 2 : REPS, [dBare] = best(() => lib.draw(boxes, bare, o), reps), [dNames, d] = best(() => lib.draw(boxes, links, o), reps);
   const [tBare] = best(() => lib.routeLinks(d.pos, boxes, bare, { settle: false, ...ROUTE }), reps + 2), [tNames] = best(() => lib.routeLinks(d.pos, boxes, links, { settle: false, ...ROUTE }), reps + 2);
   const w0 = lib.now(); lib.routeLinks(d.pos, boxes, links, { settle: false, ...ROUTE }); const wN = lib.now() - w0, w1 = lib.now(); lib.routeLinks(d.pos, boxes, bare, { settle: false, ...ROUTE }); const wB = lib.now() - w1;

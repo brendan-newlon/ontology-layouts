@@ -112,6 +112,14 @@ export interface DrawOptions {
   midNames?: number;
   /** Px added to every name's width for the layout only, room for the arrowhead and a gap (default 16). */
   nameRoom?: number;
+  /**
+   * Stretch the drawing (every distance between classes by one factor; classes and text keep their size) by the least factor that
+   * gives every link's name room on the visible part of its link beside the arrowhead (default false). The result carries `fit`.
+   * It costs drawing area: about 1.8 times with every link named by 6 to 23 letters and a factor of 1.4.
+   */
+  fitNames?: boolean;
+  /** The most fitNames stretches (default 1.6); names still too long are counted in fit.short and have label.clear false. */
+  fitMax?: number;
   /** Positions from your own layout, one per box; implies layout 'given'. */
   start?: Point[];
   /** Run the clean-up after the layout (default true; Tidy Mycelium always runs its own). */
@@ -144,6 +152,8 @@ export interface Drawing {
   groups: number[];
   /** Which layout drew it: 'tidyMycelium', 'compact', 'grouped', 'tree', 'given', 'keep' or 'single'. */
   algo: string;
+  /** With fitNames: the factor the drawing was stretched by, the factor the names asked for before the cap, and the links still too short at that factor. */
+  fit?: { scale: number; wanted: number; short: number };
 }
 
 export interface Measures {
