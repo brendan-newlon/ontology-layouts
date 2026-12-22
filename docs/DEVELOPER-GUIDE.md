@@ -179,7 +179,7 @@ If you draw names along their links (the text turned to follow the link), pass `
 
 The layout keeps room for names: each name's width counts `nameRoom` (16) px wider when classes are placed, room for the arrowhead and a gap, so a link is not drawn shorter than its name. `midNames` stays what it was: the last step, which takes in empty space, never makes a name at the middle of its link cover a node or another name.
 
-The name of a self-link stands beyond the tip of its loop (flat, or along the class's border), never on the loop itself.
+The name of a self-link stands flat just beyond the tip of its loop, never on the loop itself; with `labelRotate` it is turned along the class's border only when no flat place is clear.
 
 Measured on 17 test drawings with names up to 130 px wide (1,105 links) in `docs/LINK-NAMES.md`, with the cost of `fitNames`.
 
