@@ -41,7 +41,7 @@ What an app does: pass the measured text width of each name as `nameWidth`, set 
 
 ## Names of loops
 
-The name of a self-link used to lie on the middle of its loop and hide it. It now stands beyond the loop's tip (flat, or along the class's border with `labelRotate`), on the side that covers least, and is judged like the other names (no class, no other name, no arrowhead) plus: no name on its own loop (check 13).
+The name of a self-link used to lie on the middle of its loop and hide it. It now stands flat just beyond the loop's tip (with `labelRotate`, turned along the class's border only when no flat place is clear), on the side that covers least, and is judged like the other names (no class, no other name, no arrowhead) plus: no name on its own loop (check 13).
 
 ## Names that do not fit: `fitNames`
 

@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
-const NAMES = ['draw', 'placeNew', 'inline', 'bestRead', 'tidyStress', 'mycelium', 'cleanUp', 'nameSpots', 'routeLinks', 'routePaths', 'groups', 'routeMetrics', 'metrics', 'score', 'setTimeLimit', 'now'];
+const NAMES = ['draw', 'placeNew', 'inline', 'bestRead', 'tidyStress', 'mycelium', 'cleanUp', 'nameSpots', 'routeLinks', 'routePaths', 'loopCurve', 'loopNameSpot', 'groups', 'routeMetrics', 'metrics', 'score', 'setTimeLimit', 'now'];
 export function build() {
   const s = fs.readFileSync(path.join(root, 'src/ontology-layouts.js'), 'utf8').replace(/\r\n/g, '\n');
   const a = s.indexOf('// ── OG: Layout geometry helpers'), b = s.indexOf('// ── end of the layouts ──');

@@ -95,6 +95,29 @@ export interface Path {
   angle: number;
 }
 
+/** A self-link's loop as two quadratic curves: start -> c1 -> mid and mid -> c2 -> end, in the drawing's coordinates. */
+export interface LoopCurve {
+  start: Point;
+  c1: Point;
+  /** Halfway between c1 and c2: where the two curves meet. */
+  mid: Point;
+  c2: Point;
+  end: Point;
+  /** SVG path data: "M start Q c1 mid Q c2 end". */
+  d: string;
+  /** The curve as points a few px apart. */
+  points: Point[];
+  /** The way the loop stands out of its class, in radians. */
+  direction: number;
+  /** An arrowhead's direction at end, in radians. */
+  angle: number;
+  /** The class center given, the distance of c1 and c2 from it, and their directions from it in radians. */
+  center: Point;
+  dist: number;
+  angle1: number;
+  angle2: number;
+}
+
 export interface DrawOptions {
   /**
    * Which layout places the classes. 'tidyMycelium' (default): Tidy Mycelium, the core in groups, the parts hanging off it in
@@ -183,6 +206,17 @@ export interface OntologyLayouts {
   nameSpots(pos: Point[], boxes: Box[], links: Link[], opts?: { midNames?: number; sep?: number }): ({ x: number; y: number; offset: number; nx: number; ny: number } | null)[];
   routeLinks(pos: Point[], boxes: Box[], links: Link[], opts?: RouteOptions): { routes: Route[]; pos: Point[]; stats: Record<string, unknown> };
   routePaths(pos: Point[], boxes: Box[], links: Link[], routes: Route[] | null, opts?: { arrow?: number; samples?: number }): Path[];
+  /**
+   * A self-link's loop as a smooth curve that leaves and arrives as its path does and reaches exactly as far out (at least
+   * minOut px beyond the middle of its ends, default 14). path: draw().paths[k] or its points; center: draw().pos[i]; box: the
+   * class's Box (with shape 'ellipse' or 'circle' the ends are put on that shape). null when the path is no loop.
+   */
+  loopCurve(path: Path | Point[], center: Point, box: Box, opts?: { minOut?: number }): LoopCurve | null;
+  /**
+   * Where to draw a loop's name so the curve does not cross it: where it is (moved false) when already clear, else beyond the
+   * loop's tip. name: draw().routes[k].label, or {x, y, angle, w, h}. pad: px kept between name and curve (default 2).
+   */
+  loopNameSpot(curve: LoopCurve | null, name: { x: number; y: number; angle?: number; w: number; h: number }, opts?: { pad?: number }): { x: number; y: number; angle: number; moved: boolean };
   groups(n: number, links: Link[]): number[];
   routeMetrics(pos: Point[], boxes: Box[], links: Link[], routes: Route[] | null, pad?: number): Measures;
   metrics(pos: Point[], boxes: Box[], links: { s: number; t: number }[]): Record<string, number>;
@@ -205,6 +239,8 @@ export const cleanUp: OntologyLayouts['cleanUp'];
 export const nameSpots: OntologyLayouts['nameSpots'];
 export const routeLinks: OntologyLayouts['routeLinks'];
 export const routePaths: OntologyLayouts['routePaths'];
+export const loopCurve: OntologyLayouts['loopCurve'];
+export const loopNameSpot: OntologyLayouts['loopNameSpot'];
 export const groups: OntologyLayouts['groups'];
 export const routeMetrics: OntologyLayouts['routeMetrics'];
 export const metrics: OntologyLayouts['metrics'];

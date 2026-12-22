@@ -104,7 +104,7 @@ function markdown(md) {
   while (i < L.length) {
     const l = L[i];
     if (/^```/.test(l)) { const buf = []; i++; while (i < L.length && !/^```/.test(L[i])) buf.push(L[i++]); i++; out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`); continue; }
-    const h = /^(#{1,3}) (.*)$/.exec(l); if (h) { const lvl = h[1].length; out.push(lvl === 1 ? '' : `<h${lvl} id="${slug(h[2])}">${inline(h[2])}</h${lvl}>`); i++; continue; }
+    const h = /^(#{1,6}) (.*)$/.exec(l); if (h) { const lvl = h[1].length; out.push(lvl === 1 ? '' : `<h${lvl} id="${slug(h[2])}">${inline(h[2])}</h${lvl}>`); i++; continue; }
     if (/^\|/.test(l)) { const rows = []; while (i < L.length && /^\|/.test(L[i])) rows.push(L[i++]);
       const head = cells(rows[0]), body = rows.slice(2).map(cells);
       out.push(`<div class="tbl"><table><thead><tr>${head.map((c) => `<th>${c}</th>`).join('')}</tr></thead><tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`); continue; }
@@ -112,7 +112,7 @@ function markdown(md) {
       while (i < L.length && /^(\s*)([-*]|\d+\.) /.test(L[i])) { let it = L[i++].replace(/^\s*([-*]|\d+\.) /, ''); while (i < L.length && /^\s{2,}\S/.test(L[i]) && !/^\s*([-*]|\d+\.) /.test(L[i])) it += ' ' + L[i++].trim(); items.push(it); }
       out.push(`<${ordered ? 'ol' : 'ul'}>${items.map((x) => `<li>${inline(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`); continue; }
     if (!l.trim()) { i++; continue; }
-    const buf = []; while (i < L.length && L[i].trim() && !/^(```|#|\||\s*([-*]|\d+\.) )/.test(L[i])) buf.push(L[i++]);
+    const buf = [L[i++]]; while (i < L.length && L[i].trim() && !/^(```|#{1,6} |\||\s*([-*]|\d+\.) )/.test(L[i])) buf.push(L[i++]);
     out.push(`<p>${inline(buf.join(' '))}</p>`);
   }
   return out.join('\n');

@@ -12,6 +12,7 @@ The tables in `docs/ONTOLOGY-LAYOUT-ALGORITHMS.md` and the recorded results in `
 | Self-links: closed-form placement of loops in the widest free arc, a visibility guard, room kept round a class with loops (`loopRoom`), loop names beyond the loop | Drawings with self-links | `docs/SELF-LOOPS.md` |
 | Link names: a place for every name that keeps arrowheads, classes and other names clear (flat or along the link), `nameRoom` (16 px added to each name's width in the layout) | Drawings with name widths | `docs/LINK-NAMES.md` |
 | `fitNames`, `fitMax`: stretching the drawing so names fit (off by default) | Only when asked for | `docs/LINK-NAMES.md` |
+| `loopCurve`, `loopNameSpot`: a self-link's loop as a smooth curve, and its name kept off that curve (new functions; `draw` does not call them) | Only apps that call them | `docs/SELF-LOOPS.md` |
 
 No layout, clean-up or routing step changed for a drawing without names and without self-links.
 

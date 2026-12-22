@@ -42,6 +42,12 @@ The least-violating candidate seen wins when none is visible (an offense against
 
 What the guard does not do: move a class. The layout reserves `loopRoom` (36 px, plus 11 for each further loop) round every class with a loop in every layout (Tidy Mycelium, Best Read, Tidy Stress, Mycelium, tree, `given`/`start`, and the new classes of `keep`), so a loop has room unless the caller keeps a packed drawing (`keep` with `exact`) or the app moved the classes after the call. In `exact` mode on a drawing made without loops the loops found room in every case measured (27 of 27); a loop that finds no free side takes the one with the fewest problems.
 
+## The curve an app draws
+
+The routing's loop is a polyline (`routes[k].loop` with its ports, sampled into `paths[k].points`). `loopCurve(path, center, box)` turns one into the smooth curve an app draws: two quadratic curves joined halfway between control points `c1` and `c2`. The ends are the path's ends, put on the ellipse or circle for those shapes; each control point lies on the line along which the path leaves that end, both at one distance from the class center; that distance is solved so the curve's farthest point along the loop's direction equals the path's (at least 14 px beyond the middle of the ends). `loopNameSpot` then moves a name the curve would cross beyond the curve's farthest point, so the two cannot meet. Both only read a drawing: no position or route depends on them.
+
+A curve solved as if it were one cubic (`ends/8 + 3 c/8`) and drawn as two quadratics reaches farther than the path, because the joined curve passes through `(c1 + c2) / 2`; the check has a broken fixture for it. Check 14 (`ONLY=curve`) draws loops on box, ellipse and circle classes and tries names of five widths and angles along every curve.
+
 ## Measured
 
 Tools: `tools/layout-bench/loop-options.cjs` (quality and drawings), `loop-time.cjs` (time), `check_ontology_layout.mjs` (visibility). 20 bench and generated models, 208 loops (loops on about 13% of the classes, plus three on the busiest class), Tidy Mycelium, seed 1. "Before" is the search over places x shapes (commit `ca2c478`).
@@ -88,5 +94,6 @@ Before the change a loop cost 4 to 17 ms in the route step, adding 4% to 106% to
 ## Open
 
 - Loops on classes drawn as circles or ellipses start at the border of the box and are cut at the shape; none of the checks draws circles.
-- `nameSpots` and apps that draw their own links do not know about loops: an app that draws a loop as a symmetric curve should derive it from the path's end tangents and tip, as the paths follow the legs.
+- `nameSpots` does not know about loops. An app that draws its own links takes a loop's curve from `loopCurve`.
+- `loopNameSpot` looks only at its own loop: a name moved beyond the tip can lie on a class, a link or another name.
 - The local search tries four shapes; whether a better fixed set exists was not explored beyond the tables above.

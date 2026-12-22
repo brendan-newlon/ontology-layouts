@@ -25,11 +25,13 @@
 //      by other links, not crossing the class's other loops (tips 8 px apart), arrowhead within 55 degrees of the center (15 on average).
 //  13. names: each link's name has a place (routes[k].label, flat or along its link) that covers no arrowhead (the last 10 px of any
 //      link), no other name and, for the names marked clear, no class; few names lie over a class or on another link's line.
+//  14. curve: see checkCurve (loopCurve and loopNameSpot).
 //  11. lab: in the Layout Lab (tools/layout-bench/playback.html), a press on a bend handle reshapes that bend, a press on a
 //      link pulls a new bend into it, a press on a class moves the class, and a press on empty space pans.
 // node tests/check_ontology_layout.mjs            -> "ontology layout clean" or the failures
 // node tests/check_ontology_layout.mjs --self-test -> runs each check on a deliberately broken copy and confirms it fails
 import fs from 'node:fs';
+import vm from 'node:vm';
 const appPath = new URL('../src/ontology-layouts.js', import.meta.url);
 
 function layoutCode(src) {
@@ -498,8 +500,24 @@ function checkNames(L) {
   if (lines > 0.2 * n) bad.push(`${lines} of ${n} names lie on another link's line (20% allowed)`);
   if (along.along > 0.9 * along.flat) bad.push(`names along their links lie on other links' lines ${along.along} times, flat names ${along.flat} times (along should be at most 90% of flat)`);
   bad.push(...checkFit(L, cases.filter((c) => !c.name.includes('loops'))));
+  bad.push(...checkLoopNames(L));
   return bad;
 }
+// 13c. a loop's name stays with its loop: on a class with nothing in the way, whichever side the loop stands on, the name is
+// flat (though names may turn along their links) and close to the loop (its box within 5 px of the drawn path).
+function checkLoopNames(L) {
+  const bad = [], D = [{ w: 112, h: 34 }, { w: 80, h: 24 }], NAMES = [40, 100, 160];
+  for (const [dx, dy] of [[0, 300], [300, 0], [0, -300], [-300, 0], [220, 220], [-220, 220], [220, -220], [-220, -220]]) for (const w of NAMES) {
+    const d = L.api.draw(D, [[0, 0, 1, w], [0, 1, 1]], { layout: 'given', start: [{ x: 0, y: 0 }, { x: dx, y: dy }], route: { labelRotate: true } });
+    const lb = d.routes[0].label, p = d.paths[0].points; let gap = Infinity;
+    for (let i = 1; i < p.length; i++) for (let t = 0; t <= 1; t += 0.02) { const x = p[i - 1].x + t * (p[i].x - p[i - 1].x), y = p[i - 1].y + t * (p[i].y - p[i - 1].y), c = Math.cos(-lb.angle), s = Math.sin(-lb.angle), u = (x - lb.x) * c - (y - lb.y) * s, v = (x - lb.x) * s + (y - lb.y) * c;
+      gap = Math.min(gap, Math.hypot(Math.max(0, Math.abs(u) - lb.w / 2), Math.max(0, Math.abs(v) - lb.h / 2))); }
+    if (lb.angle !== 0) bad.push(`loop name, neighbor at (${dx}, ${dy}), ${w} px: turned though a flat place is free`);
+    if (gap > 5) bad.push(`loop name, neighbor at (${dx}, ${dy}), ${w} px: ${gap.toFixed(1)} px from its loop (5 allowed)`);
+  }
+  return bad;
+}
+
 // 13b. fitNames: the drawing is stretched, every distance between classes by one factor, by the least factor that gives every
 //   name its length (the name, the arrowhead zone of 12 px and a 4 px gap on the part of its link between the two class borders),
 //   up to fitMax. Judged on the drawn paths: with room to stretch (fitMax 4) every link with a name, not one of several between
@@ -523,13 +541,76 @@ function checkFit(L, cases) {
   }
   return bad;
 }
+// 14. curve: loopCurve draws a loop's path as two quadratic curves and loopNameSpot keeps its name off that curve. Judged on the
+//   curve written out again here: it starts and ends on the class's shape (box, ellipse, circle) near the path's ends, leaves and
+//   arrives along the path's legs, reaches as far out as the path (not farther, unless the path stands under minOut), has both
+//   control points at one distance from the center and no point inside the class; a name anywhere on or near the loop comes back
+//   clear of it (beyond it, within its own length of the loop), a name already clear is not touched.
+function checkCurve(L) {
+  const bad = [], A = L.api || {};
+  if (typeof A.loopCurve !== 'function' || typeof A.loopNameSpot !== 'function') return ['OntologyLayouts.loopCurve or .loopNameSpot missing'];
+  const quad = (p, q, r, t) => ({ x: (1 - t) * (1 - t) * p.x + 2 * (1 - t) * t * q.x + t * t * r.x, y: (1 - t) * (1 - t) * p.y + 2 * (1 - t) * t * q.y + t * t * r.y });
+  const sample = (c) => { const out = []; for (let i = 0; i <= 400; i++) out.push(quad(c.start, c.c1, c.mid, i / 400)); for (let i = 1; i <= 400; i++) out.push(quad(c.mid, c.c2, c.end, i / 400)); return out; };
+  const covers = (q, nm) => q.some((p) => { const dx = p.x - nm.x, dy = p.y - nm.y, c = Math.cos(nm.angle), s = Math.sin(nm.angle); return Math.abs(dx * c + dy * s) <= nm.w / 2 && Math.abs(dy * c - dx * s) <= nm.h / 2; });
+  let loops = 0, moved = 0, kept = 0;
+  for (const [shape, w, h] of [['box', 120, 36], ['ellipse', 120, 36], ['ellipse', 190, 60], ['circle', 72, 72], ['box', 70, 90]]) {
+    const D = [], E = [];
+    for (let i = 0; i < 6; i++) D.push(shape === 'box' ? { w, h } : { w, h, shape });
+    for (let i = 0; i < 5; i++) E.push([i, i + 1, i % 2 ? 1 : 2, 40]);
+    E.push([0, 0, 1, 60], [2, 2, 1, 110], [2, 2, 1, 40], [2, 2, 2, 50], [5, 5, 1, 90]);
+    const d = A.draw(D, E, { seed: 1, arrow: 0 }), d8 = A.routePaths(d.pos, D, E, d.routes, { arrow: 8 });
+    E.forEach(([s, t], k) => {
+      if (s !== t) return;
+      const tag = `${shape} ${w} x ${h}, loop ${k}`, c = d.pos[s], path = d.paths[k], cu = A.loopCurve(path, c, D[s]);
+      if (!cu) { bad.push(`${tag}: no curve`); return; }
+      loops++;
+      const q = sample(cu), pts = path.points, z = pts[pts.length - 1];
+      const level = (p) => (shape === 'ellipse' ? Math.hypot((p.x - c.x) / (w / 2), (p.y - c.y) / (h / 2)) : shape === 'circle' ? Math.hypot(p.x - c.x, p.y - c.y) / (w / 2) : Math.max(Math.abs(p.x - c.x) / (w / 2), Math.abs(p.y - c.y) / (h / 2)));
+      for (const [end, from] of [[cu.start, pts[0]], [cu.end, z]]) if (Math.abs(level(end) - 1) > 0.02 || Math.hypot(end.x - from.x, end.y - from.y) > (shape === 'box' ? 0.6 : Math.max(w, h) / 3)) bad.push(`${tag}: an end is not on the class's ${shape} by its path's end`);
+      for (const [end, ctl, from, next] of [[cu.start, cu.c1, pts[0], pts[1]], [cu.end, cu.c2, z, pts[pts.length - 2]]]) {
+        const a1 = Math.atan2(ctl.y - end.y, ctl.x - end.x), a2 = Math.atan2(next.y - from.y, next.x - from.x); if (Math.abs(Math.atan2(Math.sin(a1 - a2), Math.cos(a1 - a2))) > 0.02) bad.push(`${tag}: the curve does not leave along its path`); }
+      const ux = Math.cos(cu.direction), uy = Math.sin(cu.direction), along = (p) => (p.x - c.x) * ux + (p.y - c.y) * uy;
+      const base = (along(cu.start) + along(cu.end)) / 2, far = Math.max(base + 14, ...pts.map(along)), reach = Math.max(...q.map(along));
+      if (Math.abs(reach - far) > 1) bad.push(`${tag}: the curve reaches ${reach.toFixed(1)} px out, its path ${far.toFixed(1)}`);
+      if (Math.abs(Math.hypot(cu.c1.x - c.x, cu.c1.y - c.y) - cu.dist) > 0.01 || Math.abs(Math.hypot(cu.c2.x - c.x, cu.c2.y - c.y) - cu.dist) > 0.01) bad.push(`${tag}: the control points are not both at dist from the center`);
+      if (q.some((p) => level(p) < 0.98)) bad.push(`${tag}: the curve runs inside its class`);
+      const cut = A.loopCurve(d8[k], c, D[s]); if (!cut || Math.hypot(cut.end.x - cu.end.x, cut.end.y - cu.end.y) > 1.5) bad.push(`${tag}: a path cut short for an arrowhead gives a curve that does not reach the class`);
+      for (const [nw, angle] of [[30, 0], [90, 0], [90, 0.9], [160, -1.3], [60, Math.PI / 2]]) for (let i = 0; i <= 800; i += 80) for (const [ox, oy] of [[0, 0], [nw / 3, 6], [-5, -8]]) {
+        const nm = { x: q[i].x + ox, y: q[i].y + oy, w: nw, h: 14, angle }, r = A.loopNameSpot(cu, nm), at = { x: r.x, y: r.y, w: nw, h: 14, angle: r.angle };
+        if (covers(q, at)) { bad.push(`${tag}: a name ${nw} px wide at angle ${angle.toFixed(1)} is left on the curve`); return; }
+        // as close as it can be: a step back toward the tip and the curve would cross it
+        if (r.moved) { const bx = r.x - cu.mid.x, by = r.y - cu.mid.y, bl = Math.hypot(bx, by); if (bl > 8 && !covers(q, { ...at, x: r.x - 8 * bx / bl, y: r.y - 8 * by / bl })) { bad.push(`${tag}: a moved name is farther from its loop than it needs to be`); return; } }
+        if (r.moved) { moved++; if (Math.min(...q.map((p) => Math.hypot(p.x - r.x, p.y - r.y))) > nw / 2 + 30) { bad.push(`${tag}: a moved name ends up far from its loop`); return; } if (angle === 0 && r.angle !== 0) { bad.push(`${tag}: a flat name was turned`); return; } }
+      }
+      const clear = { x: c.x - 500, y: c.y - 500, w: 60, h: 14, angle: 0.4 }, r = A.loopNameSpot(cu, clear); kept++;
+      if (r.moved || r.x !== clear.x || r.y !== clear.y || r.angle !== clear.angle) bad.push(`${tag}: a name clear of the curve was moved`);
+    });
+  }
+  if (A.loopCurve([{ x: 0, y: 0 }, { x: 10, y: 0 }], { x: 0, y: 0 }, { w: 10, h: 10 }) !== null) bad.push('a straight path gave a loop curve');
+  if (loops < 20 || moved < 100) bad.push(`the check looked at too little: ${loops} loops, ${moved} names moved`);
+  if (process.env.CHECK_VERBOSE) console.log('curve:', loops, 'loops,', moved, 'names moved,', kept, 'clear names kept');
+  return bad;
+}
+// 15. site: the site builder's Markdown converter finishes on any line and turns every heading level into a heading.
+function checkSite(builder) {
+  const from = builder.indexOf('function markdown(md) {'), to = builder.indexOf('// ---------- a drawing of one graph');
+  if (from < 0 || to < 0) return ['the Markdown converter is not where the check looks for it'];
+  const md = vm.runInNewContext(`const esc = (t) => t, inline = (t) => t, slug = (t) => t; (${builder.slice(from, to)})`), bad = [];
+  for (const line of ['#### four', '##### five', '#tag', '####']) {
+    let out; try { out = vm.runInNewContext('md(text)', { md, text: `before\n\n${line}\nafter` }, { timeout: 500 }); } catch (err) { bad.push(`the converter did not finish on "${line}": ${err.message.slice(0, 60)}`); continue; }
+    if (/^#+ /.test(line) && !/<h[45] /.test(out)) bad.push(`"${line}" is not a heading`);
+  }
+  return bad;
+}
 function runAll(code, lab = labSrc, gs = graphsSrc) {
   const out = { clock: checkClock(code) }, L = load(code);
-  if (process.env.ONLY) { const one = { loops: checkLoops, names: checkNames }[process.env.ONLY]; if (one) return { clock: out.clock, [process.env.ONLY]: one(L) }; } // ONLY=loops: the loop checks alone
-  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.names = checkNames(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab);
+  if (process.env.ONLY === 'site') return { site: checkSite(siteSrc) };
+  if (process.env.ONLY) { const one = { loops: checkLoops, names: checkNames, curve: checkCurve }[process.env.ONLY]; if (one) return { clock: out.clock, [process.env.ONLY]: one(L) }; } // ONLY=loops: the loop checks alone
+  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.names = checkNames(L); out.curve = checkCurve(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab); out.site = checkSite(siteSrc);
   return out;
 }
 
+const siteSrc = fs.readFileSync(new URL('../tools/build_site.mjs', import.meta.url), 'utf8');
 const src = fs.readFileSync(appPath, 'utf8'), code = layoutCode(src);
 if (process.argv.includes('--self-test')) {
   // each fixture breaks one thing; the matching check must report it
@@ -560,6 +641,16 @@ if (process.argv.includes('--self-test')) {
     ['names', 'fitNames that never stretches', once(code, 'if (fit.scale > 1.0005) {', 'if (fit.scale > 1e9) {')],
     ['names', 'fitNames that ignores its cap', once(code, 'const scale = Math.min(want, max);', 'const scale = want;')],
     ['names', 'fitNames that leaves out the arrowhead zone and the gap', once(code, 'n: e[3] + (tot - e[3]) / 2 + arrow + gap }', 'n: e[3] + (tot - e[3]) / 2 }')],
+    ['names', 'a loop\'s name placed out by its half width, not close', once(code, 'const near = Math.min(', 'const near = e || Math.min(')],
+    ['names', 'a loop\'s name turned as readily as flat', once(code, 'base: orient * 4 + j * 0.4,', 'base: (1 - orient) * 4 + j * 0.4,')],
+    ['curve', 'the loop curve left out of OntologyLayouts', code.replace('loopCurve: _ogLoopCurve,', '')],
+    ['curve', 'loop ends left on the box of an oval class', once(code, 'return { x: p.x / k, y: p.y / k };', 'return { x: p.x, y: p.y };')],
+    ['curve', 'control points solved as for one cubic curve, so the loop overshoots its path', once(code, 'reach: Math.max(_ogQuadReach(a, c1, m, ux, uy), _ogQuadReach(m, c2, b, ux, uy))', 'reach: (a.x + b.x) / 8 * ux + (a.y + b.y) / 8 * uy + 0.75 * (m.x * ux + m.y * uy)')],
+    ['curve', 'a path cut for an arrowhead drawn to where it was cut', once(code, 'if (!Array.isArray(path) && path.tip)', 'if (false)')],
+    ['curve', 'a loop\'s name left on the curve', once(code, 'if (!curve || !_ogNameOnCurve(curve, name, pad))', 'if (true)')],
+    ['curve', 'a moved name sent out by its whole half width', once(code, 'let at = spot(far); for (let ext = 0; ext < far;', 'let at = spot(far); for (let ext = far; ext < far;')],
+    ['curve', 'a moved name put at the tip itself', once(code, 'let at = spot(far); for (let ext = 0; ext < far;', 'let at = spot(0); for (let ext = 0; ext < 0;')],
+    ['curve', 'a name moved though the curve is clear of it', once(code, '!_ogNameOnCurve(curve, name, pad))', 'false)')],
     ['loops', 'no room grown for a class with several loops', once(code, '_OG_LOOP.nestReach * Math.min(3, nLoops.get(i) - 1)', '0')],
     ['routes', 'bends kept even when they make things worse', code.replace('if (r.c < best.c - 0.5) { best = r; bestW = w; }', 'if (r.c > best.c) { best = r; bestW = w; }').replace('if (bestW !== b.way && best.c < c0 - 0.5) {', 'if (bestW !== b.way) {')],
     ['routes', 'the routing checks not counted on the work clock', code.replace('_ogWorkN[2] += 14 * (n + m) + pl.length * 28; _ogWorkN[5]++;', '').replace('_ogClSegX(a, b, cc, d)', '_ogFreeX(a, b, cc, d)').replace('if (_ogClSegBox(ax, ay, bx, by, hw, hh)) return true;', 'if (_ogFreeBox(ax, ay, bx, by, hw, hh)) return true;')
@@ -599,12 +690,14 @@ if (process.argv.includes('--self-test')) {
     ['opened', 'opened graphs written to the storage', graphsSrc.replace("register(key, MEM[key]); return key;", "register(key, MEM[key]); set(KEY, MEM); return key;")],
     ['opened', 'what an earlier version stored left in the storage', graphsSrc.replace("try { localStorage.removeItem(KEY); Object.keys(localStorage)", "try { Object.keys(localStorage)")],
     ['opened', 'the Lab stores its notes on opened graphs', labSrc.replace("if (!MODELS[R.key] || !MODELS[R.key].imported) try { localStorage.setItem('playback-notes:'", "try { localStorage.setItem('playback-notes:'")],
+    ['site', 'a paragraph that takes no line stalls the converter', once(once(siteSrc, 'const buf = [L[i++]];', 'const buf = [];'), '```|#{1,6} |', '```|#|')],
+    ['site', 'fourth-level headings unknown', once(siteSrc, '#{1,6}) (.*)$/.exec(l)', '#{1,3}) (.*)$/.exec(l)')],
   ];
   let ok = true;
   for (const [check, what, broken] of fixtures) {
     if (process.env.ONLY && process.env.ONLY !== check) continue; // ONLY=loops node tests/check_ontology_layout.mjs --self-test: one check's fixtures
     if (broken === code || broken === labSrc || broken === graphsSrc) { console.log('FIXTURE NOT APPLIED:', what); ok = false; continue; }
-    let res; try { res = check === 'lab' ? checkLab(broken) : check === 'opened' ? (broken.includes('LayoutGraphs') && !broken.includes('<html') ? checkOpened(broken, labSrc) : checkOpened(graphsSrc, broken)) : runAll(broken)[check]; } catch (err) { res = ['threw: ' + err.message]; }
+    let res; try { res = check === 'site' ? checkSite(broken) : check === 'lab' ? checkLab(broken) : check === 'opened' ? (broken.includes('LayoutGraphs') && !broken.includes('<html') ? checkOpened(broken, labSrc) : checkOpened(graphsSrc, broken)) : runAll(broken)[check]; } catch (err) { res = ['threw: ' + err.message]; }
     console.log(res.length ? 'fires' : 'MISSED', '-', check, '-', what);
     if (!res.length) ok = false;
   }
