@@ -25,6 +25,7 @@
 //      by other links, not crossing the class's other loops (tips 8 px apart), arrowhead within 55 degrees of the center (15 on average).
 //  13. names: each link's name has a place (routes[k].label, flat or along its link) that covers no arrowhead (the last 10 px of any
 //      link), no other name and, for the names marked clear, no class; few names lie over a class or on another link's line.
+//  14. curve: see checkCurve (loopCurve and loopNameSpot).
 //  11. lab: in the Layout Lab (tools/layout-bench/playback.html), a press on a bend handle reshapes that bend, a press on a
 //      link pulls a new bend into it, a press on a class moves the class, and a press on empty space pans.
 // node tests/check_ontology_layout.mjs            -> "ontology layout clean" or the failures
@@ -523,10 +524,58 @@ function checkFit(L, cases) {
   }
   return bad;
 }
+// 14. curve: loopCurve draws a loop's path as two quadratic curves and loopNameSpot keeps its name off that curve. Judged on the
+//   curve written out again here: it starts and ends on the class's shape (box, ellipse, circle) near the path's ends, leaves and
+//   arrives along the path's legs, reaches as far out as the path (not farther, unless the path stands under minOut), has both
+//   control points at one distance from the center and no point inside the class; a name anywhere on or near the loop comes back
+//   clear of it (beyond it, within its own length of the loop), a name already clear is not touched.
+function checkCurve(L) {
+  const bad = [], A = L.api || {};
+  if (typeof A.loopCurve !== 'function' || typeof A.loopNameSpot !== 'function') return ['OntologyLayouts.loopCurve or .loopNameSpot missing'];
+  const quad = (p, q, r, t) => ({ x: (1 - t) * (1 - t) * p.x + 2 * (1 - t) * t * q.x + t * t * r.x, y: (1 - t) * (1 - t) * p.y + 2 * (1 - t) * t * q.y + t * t * r.y });
+  const sample = (c) => { const out = []; for (let i = 0; i <= 400; i++) out.push(quad(c.start, c.c1, c.mid, i / 400)); for (let i = 1; i <= 400; i++) out.push(quad(c.mid, c.c2, c.end, i / 400)); return out; };
+  const covers = (q, nm) => q.some((p) => { const dx = p.x - nm.x, dy = p.y - nm.y, c = Math.cos(nm.angle), s = Math.sin(nm.angle); return Math.abs(dx * c + dy * s) <= nm.w / 2 && Math.abs(dy * c - dx * s) <= nm.h / 2; });
+  let loops = 0, moved = 0, kept = 0;
+  for (const [shape, w, h] of [['box', 120, 36], ['ellipse', 120, 36], ['ellipse', 190, 60], ['circle', 72, 72], ['box', 70, 90]]) {
+    const D = [], E = [];
+    for (let i = 0; i < 6; i++) D.push(shape === 'box' ? { w, h } : { w, h, shape });
+    for (let i = 0; i < 5; i++) E.push([i, i + 1, i % 2 ? 1 : 2, 40]);
+    E.push([0, 0, 1, 60], [2, 2, 1, 110], [2, 2, 1, 40], [2, 2, 2, 50], [5, 5, 1, 90]);
+    const d = A.draw(D, E, { seed: 1, arrow: 0 }), d8 = A.routePaths(d.pos, D, E, d.routes, { arrow: 8 });
+    E.forEach(([s, t], k) => {
+      if (s !== t) return;
+      const tag = `${shape} ${w} x ${h}, loop ${k}`, c = d.pos[s], path = d.paths[k], cu = A.loopCurve(path, c, D[s]);
+      if (!cu) { bad.push(`${tag}: no curve`); return; }
+      loops++;
+      const q = sample(cu), pts = path.points, z = pts[pts.length - 1];
+      const level = (p) => (shape === 'ellipse' ? Math.hypot((p.x - c.x) / (w / 2), (p.y - c.y) / (h / 2)) : shape === 'circle' ? Math.hypot(p.x - c.x, p.y - c.y) / (w / 2) : Math.max(Math.abs(p.x - c.x) / (w / 2), Math.abs(p.y - c.y) / (h / 2)));
+      for (const [end, from] of [[cu.start, pts[0]], [cu.end, z]]) if (Math.abs(level(end) - 1) > 0.02 || Math.hypot(end.x - from.x, end.y - from.y) > (shape === 'box' ? 0.6 : Math.max(w, h) / 3)) bad.push(`${tag}: an end is not on the class's ${shape} by its path's end`);
+      for (const [end, ctl, from, next] of [[cu.start, cu.c1, pts[0], pts[1]], [cu.end, cu.c2, z, pts[pts.length - 2]]]) {
+        const a1 = Math.atan2(ctl.y - end.y, ctl.x - end.x), a2 = Math.atan2(next.y - from.y, next.x - from.x); if (Math.abs(Math.atan2(Math.sin(a1 - a2), Math.cos(a1 - a2))) > 0.02) bad.push(`${tag}: the curve does not leave along its path`); }
+      const ux = Math.cos(cu.direction), uy = Math.sin(cu.direction), along = (p) => (p.x - c.x) * ux + (p.y - c.y) * uy;
+      const base = (along(cu.start) + along(cu.end)) / 2, far = Math.max(base + 14, ...pts.map(along)), reach = Math.max(...q.map(along));
+      if (Math.abs(reach - far) > 1) bad.push(`${tag}: the curve reaches ${reach.toFixed(1)} px out, its path ${far.toFixed(1)}`);
+      if (Math.abs(Math.hypot(cu.c1.x - c.x, cu.c1.y - c.y) - cu.dist) > 0.01 || Math.abs(Math.hypot(cu.c2.x - c.x, cu.c2.y - c.y) - cu.dist) > 0.01) bad.push(`${tag}: the control points are not both at dist from the center`);
+      if (q.some((p) => level(p) < 0.98)) bad.push(`${tag}: the curve runs inside its class`);
+      const cut = A.loopCurve(d8[k], c, D[s]); if (!cut || Math.hypot(cut.end.x - cu.end.x, cut.end.y - cu.end.y) > 1.5) bad.push(`${tag}: a path cut short for an arrowhead gives a curve that does not reach the class`);
+      for (const [nw, angle] of [[30, 0], [90, 0], [90, 0.9], [160, -1.3], [60, Math.PI / 2]]) for (let i = 0; i <= 800; i += 80) for (const [ox, oy] of [[0, 0], [nw / 3, 6], [-5, -8]]) {
+        const nm = { x: q[i].x + ox, y: q[i].y + oy, w: nw, h: 14, angle }, r = A.loopNameSpot(cu, nm), at = { x: r.x, y: r.y, w: nw, h: 14, angle: r.angle };
+        if (covers(q, at)) { bad.push(`${tag}: a name ${nw} px wide at angle ${angle.toFixed(1)} is left on the curve`); return; }
+        if (r.moved) { moved++; if (Math.min(...q.map((p) => Math.hypot(p.x - r.x, p.y - r.y))) > nw / 2 + 30) { bad.push(`${tag}: a moved name ends up far from its loop`); return; } if (angle === 0 && r.angle !== 0) { bad.push(`${tag}: a flat name was turned`); return; } }
+      }
+      const clear = { x: c.x - 500, y: c.y - 500, w: 60, h: 14, angle: 0.4 }, r = A.loopNameSpot(cu, clear); kept++;
+      if (r.moved || r.x !== clear.x || r.y !== clear.y || r.angle !== clear.angle) bad.push(`${tag}: a name clear of the curve was moved`);
+    });
+  }
+  if (A.loopCurve([{ x: 0, y: 0 }, { x: 10, y: 0 }], { x: 0, y: 0 }, { w: 10, h: 10 }) !== null) bad.push('a straight path gave a loop curve');
+  if (loops < 20 || moved < 100) bad.push(`the check looked at too little: ${loops} loops, ${moved} names moved`);
+  if (process.env.CHECK_VERBOSE) console.log('curve:', loops, 'loops,', moved, 'names moved,', kept, 'clear names kept');
+  return bad;
+}
 function runAll(code, lab = labSrc, gs = graphsSrc) {
   const out = { clock: checkClock(code) }, L = load(code);
-  if (process.env.ONLY) { const one = { loops: checkLoops, names: checkNames }[process.env.ONLY]; if (one) return { clock: out.clock, [process.env.ONLY]: one(L) }; } // ONLY=loops: the loop checks alone
-  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.names = checkNames(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab);
+  if (process.env.ONLY) { const one = { loops: checkLoops, names: checkNames, curve: checkCurve }[process.env.ONLY]; if (one) return { clock: out.clock, [process.env.ONLY]: one(L) }; } // ONLY=loops: the loop checks alone
+  out.grid = checkGrid(L); out.repeatable = checkRepeatable(L); out.tree = checkTree(L); out.routes = checkRoutes(L); out.moves = checkMoves(L); out.pull = checkPull(L); out.api = checkApi(L); out.keep = checkKeep(L); out.explore = checkExplore(L); out.apart = checkApart(L); out.loops = checkLoops(L); out.names = checkNames(L); out.curve = checkCurve(L); out.lab = checkLab(lab); out.opened = checkOpened(gs, lab);
   return out;
 }
 
@@ -560,6 +609,13 @@ if (process.argv.includes('--self-test')) {
     ['names', 'fitNames that never stretches', once(code, 'if (fit.scale > 1.0005) {', 'if (fit.scale > 1e9) {')],
     ['names', 'fitNames that ignores its cap', once(code, 'const scale = Math.min(want, max);', 'const scale = want;')],
     ['names', 'fitNames that leaves out the arrowhead zone and the gap', once(code, 'n: e[3] + (tot - e[3]) / 2 + arrow + gap }', 'n: e[3] + (tot - e[3]) / 2 }')],
+    ['curve', 'the loop curve left out of OntologyLayouts', code.replace('loopCurve: _ogLoopCurve,', '')],
+    ['curve', 'loop ends left on the box of an oval class', once(code, 'return { x: p.x / k, y: p.y / k };', 'return { x: p.x, y: p.y };')],
+    ['curve', 'control points solved as for one cubic curve, so the loop overshoots its path', once(code, 'reach: Math.max(_ogQuadReach(a, c1, m, ux, uy), _ogQuadReach(m, c2, b, ux, uy))', 'reach: (a.x + b.x) / 8 * ux + (a.y + b.y) / 8 * uy + 0.75 * (m.x * ux + m.y * uy)')],
+    ['curve', 'a path cut for an arrowhead drawn to where it was cut', once(code, 'if (!Array.isArray(path) && path.tip)', 'if (false)')],
+    ['curve', 'a loop\'s name left on the curve', once(code, 'if (!curve || !_ogNameOnCurve(curve, name, pad))', 'if (true)')],
+    ['curve', 'a moved name put at the tip itself', once(code, 'const ext = beyond + Math.abs', 'const ext = 0 * Math.abs')],
+    ['curve', 'a name moved though the curve is clear of it', once(code, '!_ogNameOnCurve(curve, name, pad))', 'false)')],
     ['loops', 'no room grown for a class with several loops', once(code, '_OG_LOOP.nestReach * Math.min(3, nLoops.get(i) - 1)', '0')],
     ['routes', 'bends kept even when they make things worse', code.replace('if (r.c < best.c - 0.5) { best = r; bestW = w; }', 'if (r.c > best.c) { best = r; bestW = w; }').replace('if (bestW !== b.way && best.c < c0 - 0.5) {', 'if (bestW !== b.way) {')],
     ['routes', 'the routing checks not counted on the work clock', code.replace('_ogWorkN[2] += 14 * (n + m) + pl.length * 28; _ogWorkN[5]++;', '').replace('_ogClSegX(a, b, cc, d)', '_ogFreeX(a, b, cc, d)').replace('if (_ogClSegBox(ax, ay, bx, by, hw, hh)) return true;', 'if (_ogFreeBox(ax, ay, bx, by, hw, hh)) return true;')

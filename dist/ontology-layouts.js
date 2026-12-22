@@ -2915,6 +2915,94 @@ function _ogNameSpots(pos, boxes, links, o = {}) {
   }
   return out;
 }
+// ── Drawing a self-link as a curve ──
+// A path gives a loop as a polyline. An app that draws it as a smooth curve needs the curve itself (to aim an arrowhead, to
+// keep names off it), so the library works it out: two quadratic curves, start -> c1 -> mid and mid -> c2 -> end, mid halfway
+// between c1 and c2. That is SVG's "Q", a canvas's quadraticCurveTo and Cytoscape's self-loop. Each control point lies on the
+// line along which the path leaves the border (so the curve arrives as the path does), both at the same distance `dist` from
+// the class center, and `dist` is chosen so that the curve reaches exactly as far out as the path does (at least `minOut` px
+// beyond the middle of its ends). Nothing here moves a class or changes a route.
+const _ogQuadAt = (p0, p1, p2, t) => { const u = 1 - t; return { x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x, y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y }; };
+// how far a quadratic reaches along (ux, uy)
+const _ogQuadReach = (p0, p1, p2, ux, uy) => { const a = p0.x * ux + p0.y * uy, b = p1.x * ux + p1.y * uy, c = p2.x * ux + p2.y * uy, q = a - 2 * b + c, t = q ? Math.max(0, Math.min(1, (a - b) / q)) : 0, u = 1 - t; return Math.max(a, c, u * u * a + 2 * u * t * b + t * t * c); };
+// the curve as points at most about `step` px apart
+function _ogCurvePoints(c, step) {
+  const out = [c.start];
+  for (const [p0, p1, p2] of [[c.start, c.c1, c.mid], [c.mid, c.c2, c.end]]) {
+    const n = Math.max(8, Math.min(400, Math.ceil((Math.hypot(p1.x - p0.x, p1.y - p0.y) + Math.hypot(p2.x - p1.x, p2.y - p1.y)) / step)));
+    for (let i = 1; i <= n; i++) out.push(_ogQuadAt(p0, p1, p2, i / n));
+  }
+  return out;
+}
+// path: a self-link's entry of draw().paths (or its points); center: the class's position; box: the class's Box (shape
+// "ellipse" or "circle": the ends are put on that shape). null for a path that is no loop (fewer than 3 points).
+function _ogLoopCurve(path, center, box, opts) {
+  const o = opts || {}, minOut = o.minOut == null ? 14 : o.minOut;
+  const raw = Array.isArray(path) ? path : path && path.points;
+  if (!raw || raw.length < 3 || !center || !box) return null;
+  const pts = raw.map((p) => ({ x: p.x - center.x, y: p.y - center.y })); // from here on relative to the class center
+  if (!Array.isArray(path) && path.tip) { const t = { x: path.tip.x - center.x, y: path.tip.y - center.y }, z = pts[pts.length - 1]; if (Math.hypot(t.x - z.x, t.y - z.y) > 0.5) pts.push(t); } // a path cut short for an arrowhead still ends at its tip
+  const onShape = (p) => {
+    let k = 1;
+    if (box.shape === "ellipse") k = Math.hypot(p.x / (box.w / 2), p.y / (box.h / 2)) || 1;
+    else if (box.shape === "circle") k = Math.hypot(p.x, p.y) / (box.r || Math.min(box.w, box.h) / 2) || 1;
+    return { x: p.x / k, y: p.y / k };
+  };
+  const n = pts.length, a = onShape(pts[0]), b = onShape(pts[n - 1]), mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+  // the way the path leaves the border at one of its ends
+  const leg = (from, step) => { for (let i = from + step; i >= 0 && i < n; i += step) { const x = pts[i].x - pts[from].x, y = pts[i].y - pts[from].y, l = Math.hypot(x, y); if (l > 1e-6) return { x: x / l, y: y / l }; } return { x: 0, y: 0 }; };
+  const da = leg(0, 1), db = leg(n - 1, -1);
+  let gx = 0, gy = 0; for (const p of pts) { gx += p.x; gy += p.y; }
+  const dir = Math.atan2(gy / n - my, gx / n - mx), ux = Math.cos(dir), uy = Math.sin(dir), base = mx * ux + my * uy; // from the middle of the ends toward the loop's body
+  let far = base; for (const p of pts) far = Math.max(far, p.x * ux + p.y * uy);
+  const want = Math.max(base + minOut, far);
+  const onCircle = (p, d, R) => { const pd = p.x * d.x + p.y * d.y, k = -pd + Math.sqrt(Math.max(0, pd * pd - (p.x * p.x + p.y * p.y) + R * R)); return { x: p.x + d.x * k, y: p.y + d.y * k }; };
+  const at = (R) => { const c1 = onCircle(a, da, R), c2 = onCircle(b, db, R), m = { x: (c1.x + c2.x) / 2, y: (c1.y + c2.y) / 2 }; return { c1, c2, m, reach: Math.max(_ogQuadReach(a, c1, m, ux, uy), _ogQuadReach(m, c2, b, ux, uy)) }; };
+  let lo = Math.max(Math.hypot(a.x, a.y), Math.hypot(b.x, b.y)) + 1, hi = lo + 600 + 4 * Math.abs(want);
+  if (at(lo).reach >= want) hi = lo;
+  else for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (at(m).reach < want) lo = m; else hi = m; }
+  const s = at(hi), abs = (p) => ({ x: center.x + p.x, y: center.y + p.y });
+  const start = abs(a), c1 = abs(s.c1), mid = abs(s.m), c2 = abs(s.c2), end = abs(b);
+  const f = (p) => +p.x.toFixed(2) + " " + +p.y.toFixed(2);
+  const curve = { start, c1, mid, c2, end, direction: dir, angle: Math.atan2(end.y - c2.y, end.x - c2.x), center: { x: center.x, y: center.y }, dist: hi,
+    angle1: Math.atan2(s.c1.y, s.c1.x), angle2: Math.atan2(s.c2.y, s.c2.x),
+    d: "M " + f(start) + " Q " + f(c1) + " " + f(mid) + " Q " + f(c2) + " " + f(end) };
+  curve.points = _ogCurvePoints(curve, 4);
+  return curve;
+}
+// Whether a name's rectangle (center x, y, size w x h, turned by angle; `pad` px round it) lies on a loop's curve.
+function _ogNameOnCurve(curve, name, pad) {
+  const cs = Math.cos(name.angle || 0), sn = Math.sin(name.angle || 0), hw = name.w / 2 + pad, hh = name.h / 2 + pad;
+  const q = _ogCurvePoints(curve, 2);
+  for (let i = 1; i < q.length; i++) {
+    // the segment in the name's own frame, clipped to the rectangle
+    const ax = (q[i - 1].x - name.x) * cs + (q[i - 1].y - name.y) * sn, ay = (q[i - 1].y - name.y) * cs - (q[i - 1].x - name.x) * sn;
+    const dx = (q[i].x - name.x) * cs + (q[i].y - name.y) * sn - ax, dy = (q[i].y - name.y) * cs - (q[i].x - name.x) * sn - ay;
+    let t0 = 0, t1 = 1, hit = true;
+    for (const [p, d] of [[-dx, ax + hw], [dx, hw - ax], [-dy, ay + hh], [dy, hh - ay]]) {
+      if (!p) { if (d < 0) hit = false; continue; }
+      const t = d / p; if (p < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t);
+    }
+    if (hit && t0 <= t1) return true;
+  }
+  return false;
+}
+// Where to draw a loop's name so that the curve does not cross it. name: {x, y, angle, w, h}, as in draw().routes[k].label.
+// It stays where it is when the curve is clear of it; otherwise it goes beyond the loop's tip, flat if it was flat, else
+// along the class's border. Only this loop is looked at, not other classes, links or names.
+// -> { x, y, angle, moved }
+function _ogLoopNameSpot(curve, name, opts) {
+  const o = opts || {}, pad = o.pad == null ? 2 : o.pad, angle = name.angle || 0;
+  if (!curve || !_ogNameOnCurve(curve, name, pad)) return { x: name.x, y: name.y, angle, moved: false };
+  const mx = (curve.start.x + curve.end.x) / 2, my = (curve.start.y + curve.end.y) / 2;
+  let nx = curve.mid.x - mx, ny = curve.mid.y - my; const l = Math.hypot(nx, ny);
+  if (l > 1e-6) { nx /= l; ny /= l; } else { nx = Math.cos(curve.direction); ny = Math.sin(curve.direction); }
+  let ux = 1, uy = 0; if (Math.abs(angle) > 0.05) { ux = -ny; uy = nx; if (ux < 0 || (ux === 0 && uy < 0)) { ux = -ux; uy = -uy; } }
+  // the curve's farthest point along (nx, ny): with the whole name beyond it, the two cannot meet
+  let beyond = 0; for (const [p0, p1, p2] of [[curve.start, curve.c1, curve.mid], [curve.mid, curve.c2, curve.end]]) beyond = Math.max(beyond, _ogQuadReach(p0, p1, p2, nx, ny) - (curve.mid.x * nx + curve.mid.y * ny));
+  const ext = beyond + Math.abs(nx * ux + ny * uy) * name.w / 2 + Math.abs(-nx * uy + ny * ux) * name.h / 2 + pad + 0.5;
+  return { x: curve.mid.x + nx * ext, y: curve.mid.y + ny * ext, angle: Math.atan2(uy, ux), moved: true };
+}
 // Loaded as a script, this is the library's one global; as a module, import it (see README, "Using the code").
 const OntologyLayouts = {
   draw: _ogDraw,                 // (boxes, links, { arrow, seed, keep, exact, route }) -> { pos, routes, paths, groups, algo }: everything below in one call
@@ -2928,6 +3016,8 @@ const OntologyLayouts = {
   nameSpots: _ogNameSpots,       // (pos, boxes, links, { midNames, sep }) -> [{ x, y, offset, nx, ny }]: where to draw each link's name at its middle, parallel links fanned apart
   routeLinks: _ogRouteLinks,     // (pos, boxes, links, opts) -> { routes, pos, stats }: draw the classes at the returned pos
   routePaths: _ogRoutePaths,     // (pos, boxes, links, routes, { arrow }) -> [{ points, tip, angle }]
+  loopCurve: _ogLoopCurve,       // (path, center, box, { minOut }) -> a self-link's loop as two quadratic curves: { start, c1, mid, c2, end, d, ... }
+  loopNameSpot: _ogLoopNameSpot, // (curve, { x, y, angle, w, h }, { pad }) -> { x, y, angle, moved }: a loop's name clear of that curve
   groups: _ogGroups,             // (n, links) -> a group number per class
   routeMetrics: _ogRouteMetrics, // (pos, boxes, links, routes, pad = 9) -> { cross, thru, sharp, labelOver, labelCrossed, bends, area, ... }
   metrics: _ogPlacementMetrics,  // (pos, boxes, links as [{s, t}]) -> straight-line measures with a 3 px margin, as ranked

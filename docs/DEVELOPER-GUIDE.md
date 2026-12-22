@@ -150,7 +150,26 @@ Several loops on one node take the widest arcs in turn, each in the middle of wh
 
 **Every loop is visible, in every layout.** After placing a loop the routing checks it: it stands at least 12 px out of its node; it touches no other node (2 px); its two ends lie at least 4 px apart and at least 2 px from every other link's end on the border (3 px from another loop's); it is not covered by another link (under 40% of its length within 1.5 px of one); it does not cross another loop of the node (one inside the other is fine) and its tip is 8 px from theirs; and its arrowhead points within 55 degrees of the node center (about 6 degrees on average). A loop that fails goes down the guard: it nests round the node's loops, then the neighboring link ends (and loops) are slid along the border to open an arc, then it squeezes into the widest arc as a narrow loop, and last it stands where the fewest ends lie under its mouth. The least-violating candidate stays; `stats.loopsBad` counts the loops that still break a rule. Beyond what the border holds (more link ends than about one per 3 px, for example 48 links on a 60 x 22 box) the loops stay distinct, reach out and aim at the center, but may share a point with a link end. An exact `keep` of a crowded drawing cannot make room: the loop takes the freest side.
 
-Each loop is `routes[k].loop` (the two points of its outer edge) and `routes[k].ports` (where it meets the border), drawn as a smooth curve through ports and loop points; `draw()` returns it in `paths`, ports first and last. The first and last segments follow the legs' directions, so an app that draws the loop as a symmetric Bezier curve can derive it from the path's end tangents and its tip.
+Each loop is `routes[k].loop` (the two points of its outer edge) and `routes[k].ports` (where it meets the border), drawn as a smooth curve through ports and loop points; `draw()` returns it in `paths`, ports first and last. The first and last segments follow the legs' directions, so an app that draws the loop as its own curve gets it from `loopCurve` (next) instead of working it out.
+
+**Drawing a loop as a smooth curve**
+
+```js
+const d = draw(boxes, links);
+links.forEach(([s, t], k) => {
+  if (s !== t) return;
+  const curve = loopCurve(d.paths[k], d.pos[s], boxes[s]);   // boxes[s].shape 'ellipse' or 'circle': the ends are put on it
+  svgPath.setAttribute('d', curve.d);                        // "M start Q c1 mid Q c2 end"
+  const label = d.routes[k].label;                           // when the link has a name width
+  const at = label && loopNameSpot(curve, label);            // { x, y, angle, moved }: draw the name here
+});
+```
+
+The curve is two quadratic curves joined halfway between the two control points: `start`, `c1`, `mid`, `c2`, `end`, in drawing coordinates (SVG `Q`, a canvas's `quadraticCurveTo`). It leaves and arrives along the path's end legs and reaches exactly as far out as the path, so it stays in the room the routing checked (at least 14 px beyond the middle of its ends; `minOut` changes that). `angle` is the arrowhead's direction at `end`, and `points` is the curve as points for your own hit tests. Pass the path with `arrow: 0` or not: a path cut short for an arrowhead still gives a curve that ends on the class.
+
+`routes[k].label` is placed against the path, and a smooth curve differs from that polyline by a few px, so a name can end up under the drawn line. `loopNameSpot(curve, name, { pad: 2 })` takes `{ x, y, angle, w, h }` (the label fits as it is), returns it unmoved when the curve is clear of it, and otherwise puts it beyond the loop's tip, flat if it was flat and along the border if not. It looks at this one loop only, not at classes, links or other names.
+
+Cytoscape.js draws a self-loop as exactly this curve. Its styles, with `c` the node's position and angles in radians: `source-endpoint` and `target-endpoint` = `start - c` and `end - c`; `loop-sweep` = `angle2 - angle1` (wrapped to between -180 and 180 degrees); `loop-direction` = `angle1 + sweep / 2` plus 90 degrees; `control-point-step-size` = `dist / 1.4`.
 
 ### Link names
 
