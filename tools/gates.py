@@ -1,0 +1,193 @@
+"""Git runs these checks itself, so a bad commit, merge or push is stopped even when nobody remembers to look.
+
+    python tools/gates.py --install      # once per clone (covers its worktrees): use .githooks
+    python tools/gates.py --commit       # pre-commit hook: scan staged lines for secrets, run the "commit" commands
+    python tools/gates.py --merge        # pre-merge-commit hook, on the trunk: also the "merge" commands and the review
+    python tools/gates.py --push         # pre-push hook: a push of the trunk runs the same checks
+    python tools/gates.py --record-review "who, what they covered, what they found, what was done"
+    python tools/gates.py --self-test
+
+tools/gates.json says what the project runs:
+  {"trunk": "main", "code": "^(src|app)/", "commit": ["npm test"], "merge": ["npm run test:all"],
+   "sensitive": "password|token|innerHTML"}
+code       paths that need the commands (a change to other files is only scanned for secrets)
+scan_secrets  false only for a private repository that keeps live values on purpose
+sensitive  added lines that need a recorded review before they reach the trunk
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ZERO = re.compile(r"^0+$")
+SECRETS = [
+    ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    ("cloud access key", r"\bAKIA[0-9A-Z]{16}\b"),
+    ("code-host token", r"\bgh[pousr]_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{30,}"),
+    ("API key", r"\b(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})"),
+    ("signed token", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}"),
+    ("sign-in inside an address", r"https?://[^\s/:@\"'<>${}]+:[^\s/@\"'<>${}]+@[\w.-]+"),
+]
+
+
+def git(*a, check=True):
+    r = subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True)
+    if check and r.returncode:
+        raise SystemExit(f"gate: git {' '.join(a)}: {r.stderr.decode('utf-8', 'replace').strip()}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def ancestor(a, b):
+    return bool(a) and subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
+
+
+def config():
+    f = ROOT / "tools" / "gates.json"
+    if not f.exists():
+        raise SystemExit("gate: tools/gates.json is missing")
+    return json.loads(f.read_text(encoding="utf-8"))
+
+
+def added(diff):
+    name = ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            name = line[6:]
+        elif line.startswith("+") and len(line) < 100_000:
+            yield name, line[1:]
+
+
+def secret_hits(diff):
+    return [f"{n}: looks like a {what}" for n, line in added(diff) for what, rx in SECRETS if re.search(rx, line)]
+
+
+def run(commands):
+    bad = []
+    for c in commands:
+        # git exports GIT_DIR and friends to a hook; a test that makes its own repository must not inherit them
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        r = subprocess.run(c, cwd=ROOT, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        if r.returncode:
+            bad.append(f"{c} failed:\n    " + "\n    ".join((r.stdout + r.stderr).strip().splitlines()[-12:]))
+    return bad
+
+
+def reviewed(base, tip):
+    """A review was recorded, in any worktree, for a commit that is part of what is coming in."""
+    for line in git("worktree", "list", "--porcelain").splitlines():
+        f = Path(line[9:]) / "_temp" / "review.json" if line.startswith("worktree ") else None
+        if f and f.exists():
+            head = json.loads(f.read_text(encoding="utf-8")).get("head", "")
+            if ancestor(head, tip) and not ancestor(head, base):
+                return True
+    return False
+
+
+def judge(cfg, base, tip, diff, stage):
+    bad = secret_hits(diff) if cfg.get("scan_secrets", True) else []
+    code = re.compile(cfg.get("code", "."))
+    if not any(code.search(n) for n in re.findall(r"^(?:\+\+\+ b|--- a)/(.*)$", diff, re.M)):
+        return bad
+    if stage == "merge" and cfg.get("sensitive") and not reviewed(base, tip) and any(code.search(n) and re.search(cfg["sensitive"], l, re.I) for n, l in added(diff)):
+        bad.append('a sensitive change with no recorded review: have it reviewed, then python tools/gates.py --record-review "..."')
+    return bad + run(cfg.get("commit", []) + (cfg.get("merge", []) if stage == "merge" else []))
+
+
+def incoming():
+    f = Path(git("rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD").strip())
+    named = [k[8:] for k in os.environ if re.fullmatch(r"GITHEAD_[0-9a-f]{40}", k)]
+    return f.read_text().split()[0] if f.exists() else named[0] if named else "HEAD"
+
+
+def main():
+    a = sys.argv[1] if len(sys.argv) > 1 else ""
+    if a == "--self-test":
+        return self_test()
+    if a == "--install":
+        git("config", "core.hooksPath", ".githooks")
+        print("git now runs .githooks for this repository and its worktrees")
+        return 0
+    if a == "--record-review":
+        if len(sys.argv) < 3 or len(sys.argv[2]) < 20:
+            raise SystemExit("say who reviewed, what was covered and what was found")
+        (ROOT / "_temp").mkdir(exist_ok=True)
+        (ROOT / "_temp" / "review.json").write_text(json.dumps({"head": git("rev-parse", "HEAD").strip(), "at": time.strftime("%Y-%m-%d %H:%M"), "note": sys.argv[2]}, indent=1), encoding="utf-8")
+        return 0
+    cfg = config()
+    trunk = cfg.get("trunk", "main")
+    if a in ("--commit", "--merge"):
+        on_trunk = git("symbolic-ref", "--short", "-q", "HEAD", check=False).strip() == trunk
+        bad = judge(cfg, "HEAD", incoming(), git("diff", "--cached", "-U0"), "merge" if a == "--merge" and on_trunk else "commit")
+    elif a == "--push":
+        bad = []
+        for line in sys.stdin.read().splitlines():
+            p = line.split()
+            if len(p) != 4 or p[2] != f"refs/heads/{trunk}" or ZERO.match(p[1]) or ZERO.match(p[3]):
+                continue
+            if git("cat-file", "-t", p[3], check=False).strip() != "commit":
+                bad.append("the remote trunk is not known here: git fetch first")
+            elif git("rev-parse", "HEAD").strip() != p[1]:
+                bad.append(f"push {trunk} from a checkout that has it, so that what is tested is what is pushed")
+            else:
+                bad += judge(cfg, p[3], p[1], git("diff", "-U0", p[3], p[1]), "merge")
+    else:
+        raise SystemExit(__doc__)
+    for b in bad:
+        print("GATE: " + b)
+    print(f"{a[2:]} gate {'NOT met' if bad else 'clean'}")
+    return 1 if bad else 0
+
+
+def self_test():
+    global ROOT
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    os.environ.clear()
+    os.environ.update(env, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+    bad = 0
+
+    def expect(name, ok):
+        nonlocal bad
+        bad += not ok
+        print(("ok   " if ok else "FAIL ") + name)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        ROOT = Path(d)
+        (ROOT / "_temp").mkdir()
+        (ROOT / "src").mkdir()
+        (ROOT / ".gitignore").write_text("_temp/\n")
+
+        def commit(path, text):
+            (ROOT / path).write_text(text)
+            git("add", "-A")
+            git("commit", "-qm", "x")
+            return git("rev-parse", "HEAD").strip()
+        git("init", "-q", "-b", "main")
+        one = commit("src/a.txt", "a\n")
+        two = commit("src/a.txt", "b\n")
+        three = commit("src/a.txt", "el.innerHTML = b\n")
+        four = commit("notes.md", "AKIA" + "ABCDEFGHIJKLMNOP\n")
+        five = commit("notes.md", "plain\n")
+        ok, no = f'"{sys.executable}" -c "raise SystemExit(0)"', f'"{sys.executable}" -c "raise SystemExit(1)"'
+        diff = lambda x, y: git("diff", "-U0", x, y)
+        cfg = lambda **k: {"code": "^src/", "sensitive": "innerHTML", **k}
+        expect("a failing command stops a commit", len(judge(cfg(commit=[no]), one, two, diff(one, two), "commit")) == 1)
+        expect("a passing command lets it through", judge(cfg(commit=[ok]), one, two, diff(one, two), "commit") == [])
+        expect("the slow command runs only for the trunk", judge(cfg(merge=[no]), one, two, diff(one, two), "commit") == [] and len(judge(cfg(merge=[no]), one, two, diff(one, two), "merge")) == 1)
+        expect("a sensitive change needs a review", len(judge(cfg(), two, three, diff(two, three), "merge")) == 1)
+        (ROOT / "_temp" / "review.json").write_text(json.dumps({"head": two}))
+        expect("an older review does not count", len(judge(cfg(), two, three, diff(two, three), "merge")) == 1)
+        (ROOT / "_temp" / "review.json").write_text(json.dumps({"head": three}))
+        expect("a recorded review is accepted", judge(cfg(), two, three, diff(two, three), "merge") == [])
+        expect("a secret is stopped in any file", len(judge(cfg(), three, four, diff(three, four), "commit")) == 1)
+        expect("a repository may keep live values on purpose", judge(cfg(scan_secrets=False), three, four, diff(three, four), "commit") == [])
+        expect("a change outside the code runs nothing", judge(cfg(commit=[no]), four, five, diff(four, five), "merge") == [])
+        expect("deleting code counts as a change to it", (git("rm", "-q", "src/a.txt"), len(judge(cfg(commit=[no]), "HEAD", "HEAD", git("diff", "--cached", "-U0"), "commit")) == 1)[1])
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
