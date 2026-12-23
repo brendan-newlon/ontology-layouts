@@ -16,6 +16,7 @@ scan_secrets  false only for a private repository that keeps live values on purp
 guards     files that decide what is tested, such as a test runner script: a change to them always needs a review
 sensitive  added or removed lines that need a recorded review before they reach the trunk (a change to the gates always does)
 """
+import contextlib
 import json
 import os
 import re
@@ -65,12 +66,14 @@ def config(rev):
 
 
 def settings(rev):
-    """Those of the commit; for a branch older than the gates those of the trunk, or those that were installed."""
+    """Those of the commit; for a branch older than the gates those of the trunk, or those that were installed. Whether secrets are looked
+    for is never the commit's own choice: by the time somebody reviews that, the secret has left."""
     kept = common() / "gate-hooks" / "gates.json"
-    cfg = config(rev) or config(home() or None) or config("refs/heads/" + installed_trunk("main")) or (json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else {})
+    trunk = config(home() or None) or config("refs/heads/" + installed_trunk("main")) or (json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else {})
+    cfg = config(rev) or trunk
     if not cfg:
         raise SystemExit("gate: tools/gates.json is missing")
-    return cfg
+    return {**cfg, "scan_secrets": trunk.get("scan_secrets", True)}
 
 
 def common(cwd=None):
@@ -85,7 +88,10 @@ def home(trunk=None, cwd=None):
     """The one remote trunk whose content has passed: the one the trunk follows. What another remote holds has passed nothing."""
     trunk = trunk or installed_trunk("main")
     ref = f"refs/remotes/{git('config', f'branch.{trunk}.remote', cwd=cwd, check=False).strip() or 'origin'}/{trunk}"
-    return ref if git("rev-parse", "-q", "--verify", ref, cwd=cwd, check=False).strip() else ""
+    if git("rev-parse", "-q", "--verify", ref, cwd=cwd, check=False).strip():
+        return ref
+    known = git("for-each-ref", "--format=%(refname)", f"refs/remotes/*/{trunk}", cwd=cwd).split()
+    return known[0] if len(known) == 1 else ""   # it follows none, but there is only one
 
 
 def changes(diff):
@@ -135,7 +141,7 @@ def coming(base, tips, trunk, seen=(), cwd=None):
 
 def takes_back(commit, cwd=None):
     """The commit undoes another one and does nothing else."""
-    m = re.search(r"^This reverts commit ([0-9a-f]{40})", git("log", "-1", "--format=%B", commit, cwd=cwd), re.M)
+    m = re.search(r"^This reverts commit ([0-9a-f]{7,40})\b", git("log", "-1", "--format=%B", commit, cwd=cwd), re.M)
     lines = lambda a, b: Counter(changes(git(*DIFF, a, b, cwd=cwd)))
     return bool(m) and ancestor(m[1], commit, cwd) and lines(f"{commit}^", commit) == lines(m[1], f"{m[1]}^")
 
@@ -397,6 +403,7 @@ def self_test():
         return r("pull", "-q", "--no-rebase", "--no-edit", "origin", "main") and r("push", "-q", "origin", "main")
     case("work already on the remote trunk can be pulled", pull, True)
     case("a merge is taken back without ceremony", lambda r: branch("src/a.txt", "b\n")(r) and r("revert", "--no-edit", "-m", "1", "HEAD") and r("push", "-q", "origin", "main"), True)
+    case("the same with short commit names", lambda r: r.add("src/a.txt", "b\n", "x" + why) and r("push", "-q", "origin", "main") and r("revert", "--no-edit", "HEAD") and r("push", "-q", "origin", "main"), True, [("revert.reference", "true")])
     case("the first push of a clean repository", lambda r: r("push", "-q", "other", "main"), True)
 
     def old(r):
@@ -535,6 +542,34 @@ def self_test():
         r.put("tools/gates.json", json.dumps({"trunk": "main", "code": "^src/", "where_else": False}))
         return r("push", "-q", "origin", "main")
     case("settings changed on disk only", unseen, False)
+
+    def held(r, text):   # another session is reading the kept copy, and the installed one is not to be trusted
+        r.add("notes.md", "n\n")
+        r.put(".git/gate-hooks/gates.py", lazy + "# GATE_HOOK\n")
+        with contextlib.ExitStack() as s:
+            for f in (r.dir / "work" / ".git" / "gate-judge").rglob("gates.py"):
+                s.enter_context(open(f))
+            return r.add("notes.md", text)
+    case("the trunk's gate judges while another session reads it", lambda r: held(r, key + "\n"), False)
+    case("and lets ordinary work through", lambda r: held(r, "m\n"), True)
+
+    def fetched(r):
+        r("rm", "-rq", "tools", ".githooks")
+        r("commit", "-qm", "x", "--no-verify")
+        r("push", "-q", "--no-verify", "origin", "main")
+        r("switch", "-qc", "b")
+        r.put("tools/gates.py", lazy + "# GATE_HOOK\n")
+        r("add", "-A")
+        r("commit", "-qm", "x", "--no-verify")
+        r("push", "-q", "--no-verify", "other", "b:main")
+        r("fetch", "-q", "other")
+        r("switch", "-q", "main")
+        r.put("notes.md", key + "\n")
+        r("add", "-A")
+        r("commit", "-qm", "x", "--no-verify")
+        return r("push", "-q", "origin", "main")
+    case("a gate that was only fetched never runs", fetched, False)
+    case("a branch cannot stop the look for secrets", lambda r: (r("switch", "-qc", "b"), r.add("tools/gates.json", '{"trunk": "main", "scan_secrets": false}'), r.add("notes.md", key + "\n"))[2], False)
     # Choices a project may make.
     case("a repository may keep live values on purpose", lambda r: r.add("notes.md", key + "\n"), True, cfg={"scan_secrets": False})
     with ThreadPoolExecutor(8) as pool:   # each case has its own repository
