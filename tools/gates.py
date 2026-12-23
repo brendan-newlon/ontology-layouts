@@ -69,10 +69,12 @@ def settings(rev):
     """Those of the commit; for a branch older than the gates those of the trunk, or those that were installed. Whether secrets are looked
     for is never the commit's own choice: by the time somebody reviews that, the secret has left."""
     kept = common() / "gate-hooks" / "gates.json"
-    trunk = config(home() or None) or config("refs/heads/" + installed_trunk("main")) or (json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else {})
+    trunk = config(home() or None) or (json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else {}) or config("refs/heads/" + installed_trunk("main"))
     cfg = config(rev) or trunk
     if not cfg:
         raise SystemExit("gate: tools/gates.json is missing")
+    if not cfg.get("scan_secrets", True) and trunk.get("scan_secrets", True):
+        print("gate note: scan_secrets counts once it is on the remote trunk (without a remote: once installed); until then secrets are looked for")
     return {**cfg, "scan_secrets": trunk.get("scan_secrets", True)}
 
 
@@ -90,8 +92,9 @@ def home(trunk=None, cwd=None):
     ref = f"refs/remotes/{git('config', f'branch.{trunk}.remote', cwd=cwd, check=False).strip() or 'origin'}/{trunk}"
     if git("rev-parse", "-q", "--verify", ref, cwd=cwd, check=False).strip():
         return ref
-    known = git("for-each-ref", "--format=%(refname)", f"refs/remotes/*/{trunk}", cwd=cwd).split()
-    return known[0] if len(known) == 1 else ""   # it follows none, but there is only one
+    only = git("remote", cwd=cwd).split()   # it follows none, but there is only one: what was fetched does not decide it
+    ref = f"refs/remotes/{only[0]}/{trunk}" if len(only) == 1 else ""
+    return ref if ref and git("rev-parse", "-q", "--verify", ref, cwd=cwd, check=False).strip() else ""
 
 
 def changes(diff):
@@ -570,6 +573,24 @@ def self_test():
         return r("push", "-q", "origin", "main")
     case("a gate that was only fetched never runs", fetched, False)
     case("a branch cannot stop the look for secrets", lambda r: (r("switch", "-qc", "b"), r.add("tools/gates.json", '{"trunk": "main", "scan_secrets": false}'), r.add("notes.md", key + "\n"))[2], False)
+
+    def empty(r):   # its own remote has no trunk yet, and another one was fetched
+        r("switch", "-qc", "b")
+        r.add("tools/gates.json", '{"trunk": "main", "scan_secrets": false}')
+        r("push", "-q", "--no-verify", "other", "b:main")
+        r("switch", "-q", "main")
+        r("fetch", "-q", "other")
+        r("update-ref", "-d", "refs/remotes/origin/main")
+        return r.add("notes.md", key + "\n")
+    case("fetching from elsewhere allows nothing new", empty, False)
+
+    def early(r):
+        r("rm", "-rq", "tools", ".githooks")
+        r("commit", "-qm", "x", "--no-verify")
+        r("push", "-q", "--no-verify", "origin", "main")
+        r.add("tools/gates.json", '{"trunk": "main", "scan_secrets": false}')
+        return r.add("notes.md", key + "\n")
+    case("the installed settings count until the remote trunk has its own", early, False)
     # Choices a project may make.
     case("a repository may keep live values on purpose", lambda r: r.add("notes.md", key + "\n"), True, cfg={"scan_secrets": False})
     with ThreadPoolExecutor(8) as pool:   # each case has its own repository
