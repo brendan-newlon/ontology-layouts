@@ -24,10 +24,11 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-# The hooks run the copy of this file that is already on the trunk, from a temporary folder: an incoming change must not judge itself.
+# The hooks run the copy of this file that is already on the trunk, from a folder of its own: an incoming change must not judge itself.
 ROOT = Path.cwd() if os.environ.get("GATE_HOOK") else Path(__file__).resolve().parent.parent
 STYLE = ("--text", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "-U0")
 DIFF = ("diff", *STYLE)                                                   # the same text whatever .gitattributes and the user's git settings say
@@ -57,20 +58,34 @@ def ancestor(a, b, cwd=None):
     return bool(a) and subprocess.run(["git", "-C", str(cwd or ROOT), "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
 
 
-def config(rev=None):
-    """tools/gates.json as it is on disk, or as it is in a commit."""
-    if rev:
-        try:
-            return json.loads(git("show", f"{rev}:tools/gates.json", check=False) or "{}")
-        except ValueError:
-            return {}
-    f = ROOT / "tools" / "gates.json"
-    if not f.exists():   # a folder on a branch older than the gates: the trunk's
-        old = config("refs/heads/" + (git("config", "gates.trunk", check=False).strip() or "main"))
-        if old:
-            return old
+def config(rev):
+    """tools/gates.json as it is in a commit, or in what is staged (""): never the one on disk, which nobody would see."""
+    text = git("show", f"{rev}:tools/gates.json", check=False) if rev is not None else ""
+    return json.loads(text) if text.strip() else {}
+
+
+def settings(rev):
+    """Those of the commit; for a branch older than the gates those of the trunk, or those that were installed."""
+    kept = common() / "gate-hooks" / "gates.json"
+    cfg = config(rev) or config(home() or None) or config("refs/heads/" + installed_trunk("main")) or (json.loads(kept.read_text(encoding="utf-8")) if kept.exists() else {})
+    if not cfg:
         raise SystemExit("gate: tools/gates.json is missing")
-    return json.loads(f.read_text(encoding="utf-8"))
+    return cfg
+
+
+def common(cwd=None):
+    return Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd).strip())
+
+
+def installed_trunk(otherwise):
+    return git("config", "gates.trunk", check=False).strip() or otherwise
+
+
+def home(trunk=None, cwd=None):
+    """The one remote trunk whose content has passed: the one the trunk follows. What another remote holds has passed nothing."""
+    trunk = trunk or installed_trunk("main")
+    ref = f"refs/remotes/{git('config', f'branch.{trunk}.remote', cwd=cwd, check=False).strip() or 'origin'}/{trunk}"
+    return ref if git("rev-parse", "-q", "--verify", ref, cwd=cwd, check=False).strip() else ""
 
 
 def changes(diff):
@@ -103,7 +118,8 @@ def changes(diff):
 def sensitive(cfg, diff):
     """The change touches a delicate place, by adding or taking away a line, or the gates themselves."""
     code, rx = re.compile(cfg.get("code", ".")), cfg.get("sensitive")
-    guards = [GUARDS, *(re.compile(g) for g in cfg.get("guards", []))]
+    own = cfg.get("guards") or []
+    guards = [GUARDS, *(re.compile(g) for g in ([own] if isinstance(own, str) else own))]
     return any(any(g.search(f) for g in guards) or bool(rx and sign and code.search(f) and re.search(rx, line, re.I)) for f, sign, line in changes(diff))
 
 
@@ -112,23 +128,34 @@ def secret_hits(diff):
 
 
 def coming(base, tips, trunk, seen=(), cwd=None):
-    """The commits on their way to the trunk, as arguments for git log: not those before base, not those already on a trunk elsewhere
-    (they passed there), not those a review has seen."""
-    there = git("for-each-ref", "--format=%(refname)", f"refs/remotes/*/{trunk}", cwd=cwd).split()
-    return [*tips, *("^" + x for x in (base, *there, *seen) if x)]
+    """The commits on their way to the trunk, as arguments for git log: not those before base, not those already on the trunk's
+    own remote (they passed there), not those a review has seen."""
+    return [*tips, *("^" + x for x in (base, home(trunk, cwd), *seen) if x)]
+
+
+def takes_back(commit, cwd=None):
+    """The commit undoes another one and does nothing else."""
+    m = re.search(r"^This reverts commit ([0-9a-f]{40})", git("log", "-1", "--format=%B", commit, cwd=cwd), re.M)
+    lines = lambda a, b: Counter(changes(git(*DIFF, a, b, cwd=cwd)))
+    return bool(m) and ancestor(m[1], commit, cwd) and lines(f"{commit}^", commit) == lines(m[1], f"{m[1]}^")
 
 
 def says_where_else(base, tips, trunk, code=".", cwd=None):
     """A fix is one example of a class: some commit coming in says where else it was looked for (or that it is a new feature). A
     commit that takes another one back needs no such line."""
     new = coming(base, tips, trunk, cwd=cwd)
-    names = git("log", "--format=", "--name-only", "-z", "--no-renames", "--no-relative", *new, cwd=cwd).replace("\n", "\0").split("\0")
-    return not any(n and re.search(code, n) for n in names) or bool(re.search(r"^(?:Where else: *\S.{11,}|This reverts commit [0-9a-f]{7,})", git("log", "--format=%B", *new, cwd=cwd), re.M | re.I))
+    if re.search(r"^Where else: *\S.{11,}", git("log", "--format=%B", *new, cwd=cwd), re.M | re.I):
+        return True
+    for c in git("rev-list", *new, cwd=cwd).split():
+        names = git("log", "-1", "--format=", "--name-only", "-z", "--no-renames", "--no-relative", "--diff-merges=remerge", c, cwd=cwd).replace("\n", "\0").split("\0")
+        if any(n and re.search(code, n) for n in names) and not takes_back(c, cwd):
+            return False
+    return True
 
 
 def proofs():
     """Kept beside the repository's own data, so that they outlive the folder that made them."""
-    return Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()) / "gate-proofs"
+    return common() / "gate-proofs"
 
 
 def review_heads(tips):
@@ -140,8 +167,11 @@ def review_heads(tips):
 
 def unlike_disk(cfg, *against):
     """The commands read the disk, so what they test must be what is committed or pushed."""
-    names = [n for n in git("diff", "--name-only", "-z", "--no-relative", *against).split("\0") if n and (GUARDS.search(n) or re.search(cfg.get("code", "."), n))]
-    return [f"{', '.join(names[:4])}: the file on disk is not the one going in, and the checks read the disk: stage it or set it aside"] if names else []
+    ours = lambda text: [n for n in text.split("\0") if n and any(re.search(x, n) for x in (GUARDS, cfg.get("code", "."), cfg.get("guards")) if x)]
+    other = ours(git("diff", "--name-only", "-z", "--no-relative", *against))
+    new = ours(git("ls-files", "--others", "--exclude-standard", "-z"))
+    return ([f"{', '.join(other[:4])}: the file on disk is not the one going in, and the checks read the disk: stage it or set it aside"] if other else []) \
+        + ([f"{', '.join(new[:4])}: new and never added, so it would be missing from what goes in: add it, move it or ignore it"] if new else [])
 
 
 def run(commands):
@@ -160,7 +190,8 @@ def judge(cfg, base, tips, diff, stage, trunk, against=()):
     before = config(base)
     watched = {**cfg, "guards": [g for g in (cfg.get("guards"), before.get("guards")) if g]}
     if stage == "merge" and sensitive(watched, diff) and sensitive(watched, git(*LOG, *coming(base, tips, trunk, review_heads(tips)))):
-        bad.append('a sensitive change with no recorded review of its latest version: have it reviewed, then python tools/gates.py --record-review "..."')
+        bad.append('a sensitive change with no recorded review of its latest version: have it reviewed, then python tools/gates.py --record-review "..." '
+                   '(taking such a change back counts too: say in the review why)')
     code = cfg.get("code", ".")
     if not any(re.search(code, f) for f, _, _ in changes(diff)):
         return bad
@@ -177,12 +208,33 @@ def incoming():
     return f.read_text().split() if f.exists() else [k[8:].lower() for k in os.environ if re.fullmatch(r"GITHEAD_[0-9a-f]{40}", k, re.I)]
 
 
-def push(cfg, trunk, remote, lines):
-    bad, scan = [], cfg.get("scan_secrets", True)
+def settled_by_hand(tips):
+    """What was written while merging, beyond what git put together itself. Only for the merge of one branch."""
+    tree = git("merge-tree", "--write-tree", "HEAD", tips[0], check=False).split("\n")[0].strip() if len(tips) == 1 else ""
+    return git(*DIFF, "--cached", tree) if re.fullmatch(r"[0-9a-f]{40,64}", tree) else ""
+
+
+SETTLED = ("this merge settles a conflict in a delicate place, which nobody has reviewed: the push will ask for a review of it "
+           "(or stop here, merge the trunk into the branch, and have that reviewed)")
+
+
+def stale_hooks(trunk):
+    """The installed launchers are copies: say so when the trunk has newer ones."""
+    names = git("ls-tree", "-r", "--name-only", f"refs/heads/{trunk}", ".githooks/", check=False).split()
+    here = lambda n: common() / "gate-hooks" / Path(n).name
+    text = lambda b: b.replace(b"\r\n", b"\n")
+    old = [n for n in names if (common() / "gate-hooks").is_dir() and (not here(n).exists() or text(here(n).read_bytes()) != text(git("show", f"refs/heads/{trunk}:{n}", raw=True)))]
+    return ["the hooks on the trunk are newer than the installed ones: python tools/gates.py --install"] if old else []
+
+
+def push(trunk, remote, lines):
+    bad = []
     for line in lines:
         p = line.split()
         if len(p) != 4 or ZERO.match(p[1]):
             continue
+        cfg = settings(p[1])
+        scan = cfg.get("scan_secrets", True)
         first = bool(ZERO.match(p[3]))
         known = not first and git("cat-file", "-t", p[3], check=False).strip() == "commit"
         if p[2] != f"refs/heads/{trunk}":   # any other branch leaves this computer too: no secrets in it, even one taken out again
@@ -195,11 +247,27 @@ def push(cfg, trunk, remote, lines):
         else:
             if scan:
                 bad += secret_hits(git(*LOG, p[1], *([] if first else ["^" + p[3]])))
-            if first:   # nothing to compare with: everything is scanned and tested
+            if first and home(trunk):   # another copy of a trunk that has its own remote: held to the same rules
+                bad += judge(cfg, home(trunk), [p[1]], git(*DIFF, home(trunk), p[1]), "merge", trunk, ("HEAD",))
+            elif first:   # nothing to compare with: everything is scanned and tested
                 bad += unlike_disk(cfg, "HEAD") or run(cfg.get("commit", []) + cfg.get("merge", []))
             else:
                 bad += judge(cfg, p[3], [p[1]], git(*DIFF, p[3], p[1]), "merge", trunk, ("HEAD",))
     return bad
+
+
+def install():
+    # Copied beside the repository's own data: a folder on an older branch has no .githooks, and git skips a missing one silently.
+    # With a copy of the gate, for as long as the trunk has none.
+    place = common() / "gate-hooks"
+    shutil.copytree(ROOT / ".githooks", place, dirs_exist_ok=True)
+    for f in (ROOT / "tools").glob("gates*.*"):
+        shutil.copy(f, place / f.name)
+    cfg = ROOT / "tools" / "gates.json"
+    git("config", "core.hooksPath", place.as_posix())
+    git("config", "gates.trunk", json.loads(cfg.read_text(encoding="utf-8")).get("trunk", "main") if cfg.exists() else "main")
+    print(f"git now runs the gates for this repository and all its worktrees ({place})")
+    return 0
 
 
 def main():
@@ -207,13 +275,7 @@ def main():
     if a == "--self-test":
         return self_test()
     if a == "--install":
-        # Copied beside the repository's own data: a folder on an older branch has no .githooks, and git skips a missing one silently.
-        home = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip()) / "gate-hooks"
-        shutil.copytree(ROOT / ".githooks", home, dirs_exist_ok=True)
-        git("config", "core.hooksPath", home.as_posix())
-        git("config", "gates.trunk", config().get("trunk", "main"))
-        print(f"git now runs the gates for this repository and all its worktrees ({home})")
-        return 0
+        return install()
     if a == "--record-review":
         if len(sys.argv) < 3 or len(sys.argv[2]) < 20:
             raise SystemExit("say who reviewed, what was covered and what was found")
@@ -222,17 +284,23 @@ def main():
         (proofs() / f"review-{head[:12]}.json").write_text(json.dumps({"head": head, "at": time.strftime("%Y-%m-%d %H:%M"), "note": sys.argv[2]}, indent=1), encoding="utf-8")
         print(f"review recorded for {head[:8]}")
         return 0
-    cfg = config()
-    trunk = git("config", "gates.trunk", check=False).strip() or cfg.get("trunk", "main")   # as installed: a branch cannot rename it
+    notes = []
     if a in ("--commit", "--merge"):
+        cfg = settings("")
+        trunk = installed_trunk(cfg.get("trunk", "main"))   # as installed: a branch cannot rename it
         on_trunk = git("symbolic-ref", "--short", "-q", "HEAD", check=False).strip() == trunk
         tips = incoming()   # "git commit" also finishes a merge that a hook stopped: on the trunk that is still the merge gate
         fresh = not git("rev-parse", "-q", "--verify", "HEAD", check=False).strip()
         bad = judge(cfg, None if fresh else "HEAD", tips or ["HEAD"], git(*DIFF, "--cached"), "merge" if on_trunk and not fresh and (a == "--merge" or tips) else "commit", trunk)
+        if on_trunk and tips and sensitive(cfg, settled_by_hand(tips)):
+            notes.append(SETTLED)
     elif a == "--push":
-        bad = push(cfg, trunk, sys.argv[2] if len(sys.argv) > 2 else "origin", sys.stdin.read().splitlines())
+        trunk = installed_trunk("main")
+        bad = push(trunk, sys.argv[2] if len(sys.argv) > 2 else "origin", sys.stdin.read().splitlines())
     else:
         raise SystemExit(__doc__)
+    for n in notes + stale_hooks(trunk):
+        print("gate note: " + n)
     for b in bad:
         print("GATE: " + b)
     print(f"{a[2:]} gate {'NOT met' if bad else 'clean'}")
@@ -269,7 +337,7 @@ def self_test():
 
             def tool(*a):
                 return subprocess.run([sys.executable, str(top / "tools" / "gates.py"), *a], capture_output=True, env=e).returncode == 0
-            r.put, r.tool, r.dir = put, tool, Path(d)
+            r.put, r.tool, r.dir, r.out = put, tool, Path(d), out
             r.add = lambda f, text, note="x": (put(f, text), r("add", "-A"), r("commit", "-qm", note))[2]
             e = dict(env, HOME=d, USERPROFILE=d, GIT_CONFIG_GLOBAL=str(Path(d) / "settings"))
             (Path(d) / "settings").write_text("")
@@ -335,6 +403,20 @@ def self_test():
         r("switch", "-q", "--orphan", "b")
         return r.add("src/a.txt", "old\n") and r("push", "-q", "origin", "b")
     case("a branch older than the gates can be worked on and pushed", old, True)
+
+    def start(r):   # a repository whose trunk has no gate yet; it is installed from the branch that brings it
+        r("rm", "-rq", "tools", ".githooks")
+        r("commit", "-qm", "x", "--no-verify")
+        r("push", "-q", "--no-verify", "origin", "main")
+        r("switch", "-qc", "b")
+        r("checkout", "-q", "HEAD~1", "--", "tools", ".githooks")
+        r("commit", "-qm", "x" + why)
+        r.tool("--install")
+        r.tool("--record-review", "somebody else tried all of it")
+        r("switch", "-q", "main")
+        note = r.add("notes.md", "n\n")
+        return note and r("merge", "-q", "--no-ff", "--no-edit", "b") and r("push", "-q", "origin", "main") and r("branch", "-D", "b") and branch("src/a.txt", "b\n")(r)
+    case("the branch that brings the gate, and the next one", start, True)
     # What must be stopped.
     case("code that fails its test", lambda r: r.add("src/a.txt", "BROKEN\n"), False)
     case("code nobody looked further than", branch("src/a.txt", "b\n", "Fix it"), False)
@@ -407,6 +489,52 @@ def self_test():
     case("nor does one that arrives without a merge commit", lambda r: r.add("tools/gates.py", "raise SystemExit(0)\n", "x" + why) and r("push", "-q", "origin", "main"), False)
     case("a change to a script the gates run", branch("check.py", "raise SystemExit(0)\n"), False)
     case("a branch that renames the trunk", branch("tools/gates.json", '{"trunk": "other"}\n'), False)
+    lazy = "raise SystemExit(0)\n"
+
+    def emptied(r, *to):
+        r.add("tools/gates.py", lazy, "x" + why)
+        r.put("notes.md", key + "\n")
+        r("add", "-A")
+        r("commit", "-qm", "x", "--no-verify")
+        return r("push", "-q", *to, "main")
+    case("an emptied gate pushed to an address", lambda r: emptied(r, str(r.dir / "one.git")), False)
+    case("an emptied gate pushed to a new remote", lambda r: emptied(r, "other"), False)
+
+    def fork(r):
+        r("switch", "-qc", "b")
+        r.add("src/b.txt", "innerHTML\n")
+        r("push", "-q", "--no-verify", "other", "b:main")
+        r("fetch", "-q", "other")
+        r("switch", "-q", "main")
+        return r("merge", "-q", "--no-ff", "--no-edit", "other/main")
+    case("work on the trunk of another remote has passed nothing", fork, False)
+
+    def mirror(r):
+        r("switch", "-qc", "b")
+        r.add("src/a.txt", "innerHTML\n")
+        r("switch", "-q", "main")
+        r("merge", "-q", "--ff-only", "b")
+        r("push", "-q", "other", "main")
+        return r("push", "-q", "origin", "main")
+    case("a push to a copy does not clear the way", mirror, False)
+    case("a new file that was never added", lambda r: (r.put("src/new.txt", "n\n"), r.put("src/a.txt", "b\n"), r("commit", "-qam", "x"))[2], False)
+
+    def hidden(r):
+        r("switch", "-qc", "b")
+        r.add("notes.md", "n\n")
+        r("revert", "--no-edit", "HEAD")
+        r.add("src/a.txt", "b\n", "Fix it")
+        r("switch", "-q", "main")
+        return r("merge", "-q", "--no-ff", "--no-edit", "b")
+    case("a change taken back does not excuse the others", hidden, False)
+    case("a commit that only claims to take one back", lambda r: branch("src/a.txt", "b\n", "x\n\nThis reverts commit " + (r("rev-parse", "HEAD"), r.out[-1])[1])(r), False)
+
+    def unseen(r):
+        r.put("src/a.txt", "BROKEN innerHTML\n")
+        r("commit", "-qam", "x", "--no-verify")
+        r.put("tools/gates.json", json.dumps({"trunk": "main", "code": "^src/", "where_else": False}))
+        return r("push", "-q", "origin", "main")
+    case("settings changed on disk only", unseen, False)
     # Choices a project may make.
     case("a repository may keep live values on purpose", lambda r: r.add("notes.md", key + "\n"), True, cfg={"scan_secrets": False})
     with ThreadPoolExecutor(8) as pool:   # each case has its own repository

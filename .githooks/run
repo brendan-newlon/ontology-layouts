@@ -2,17 +2,38 @@
 # Finds the gate and runs it: run <commit|merge|push> [remote]. See docs/claude/quality-promises.md.
 # The copy already on the trunk judges, so that an incoming change to the gate cannot let itself in.
 trunk=$(git config gates.trunk || echo main)
-ref=HEAD
-[ "$1" = push ] && ref="refs/remotes/$2/$trunk"
-dir=$(mktemp -d) || exit 1
-trap 'rm -rf "$dir"' EXIT
-for f in gates.py gates_base.py; do
-  git show "$ref:tools/$f" > "$dir/$f" 2>/dev/null || rm -f "$dir/$f"
+here=$(cd "$(dirname "$0")" && pwd)
+judges=$(git rev-parse --path-format=absolute --git-common-dir)/gate-judge
+from() {   # the gate as it is in a commit, when it can run from another folder; kept in a folder named after its content
+  id=$(git rev-parse -q --verify "$1:tools/gates.py") || return 1
+  id=$id-$(git rev-parse -q --verify "$1:tools/gates_base.py")
+  dir=$judges/$id
+  mkdir -p "$dir" || return 1
+  for f in gates.py gates_base.py; do
+    git cat-file -e "$1:tools/$f" 2>/dev/null || continue
+    git show "$1:tools/$f" > "$dir/$f.$$" && mv -f "$dir/$f.$$" "$dir/$f" || return 1
+  done
+  grep -q GATE_HOOK "$dir"/gates*.py
+}
+if [ "$1" = push ]; then
+  # Wherever it is pushed to: the trunk of its own remote, else any other remote trunk known here.
+  own="refs/remotes/$(git config "branch.$trunk.remote" || echo origin)/$trunk"
+  set -- "$1" "$2" "$own" $(git for-each-ref --format='%(refname)' "refs/remotes/*/$trunk")
+else
+  set -- "$1" "$2" HEAD
+  [ "$(git symbolic-ref --short -q HEAD)" = "$trunk" ] && ontrunk=1
+fi
+stage=$1 remote=$2
+shift 2
+for ref in "$@"; do
+  if from "$ref"; then GATE_HOOK=1 python "$dir/gates.py" "--$stage" "$remote"; exit $?; fi
 done
-if grep -q GATE_HOOK "$dir/gates.py" "$dir/gates_base.py" 2>/dev/null; then GATE_HOOK=1 python "$dir/gates.py" "--$1" "$2"; exit $?; fi
-# The trunk has no gate yet, or one from before this rule: the one in this folder.
-if [ -f tools/gates.py ]; then python tools/gates.py "--$1" "$2"; exit $?; fi
-# A folder on a branch older than the gates: its own work goes on, the trunk does not take anything from here.
-if [ "$1" = push ]; then grep -q " refs/heads/$trunk "; else [ "$(git symbolic-ref --short -q HEAD)" = "$trunk" ]; fi
-if [ $? = 0 ]; then echo "GATE: this folder has no tools/gates.py, so $trunk is refused here: merge $trunk into the branch first" >&2; exit 1; fi
-echo "note: this branch is older than the gates, so nothing was checked" >&2
+if [ ! -f tools/gates.py ] && [ "$stage" != push ] && [ -z "$ontrunk" ]; then
+  echo "note: this branch is older than the gates, so nothing was checked" >&2
+  exit 0
+fi
+# No trunk has the gate yet: the copy that was installed, else the one in this folder.
+if [ -f "$here/gates.py" ]; then GATE_HOOK=1 python "$here/gates.py" "--$stage" "$remote"; exit $?; fi
+if [ -f tools/gates.py ]; then python tools/gates.py "--$stage" "$remote"; exit $?; fi
+echo "GATE: the gate is not installed here: python tools/gates.py --install, from a folder that has it" >&2
+exit 1
