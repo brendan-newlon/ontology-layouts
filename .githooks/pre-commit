@@ -1,7 +1,2 @@
 #!/bin/sh
-# The commit gate. See docs/claude/quality-promises.md.
-[ -f tools/gates.py ] && exec python tools/gates.py --commit
-# A folder on a branch older than the gates: its own work goes on, the trunk does not take anything from here.
-trunk=$(git config gates.trunk || echo main)
-if [ "$(git symbolic-ref --short -q HEAD)" = "$trunk" ]; then echo "GATE: this folder has no tools/gates.py, so $trunk is refused here: merge $trunk into the branch first" >&2; exit 1; fi
-echo "note: this branch is older than the gates, so nothing was checked" >&2
+exec sh "$(dirname "$0")/run" commit

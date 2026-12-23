@@ -1,0 +1,18 @@
+#!/bin/sh
+# Finds the gate and runs it: run <commit|merge|push> [remote]. See docs/claude/quality-promises.md.
+# The copy already on the trunk judges, so that an incoming change to the gate cannot let itself in.
+trunk=$(git config gates.trunk || echo main)
+ref=HEAD
+[ "$1" = push ] && ref="refs/remotes/$2/$trunk"
+dir=$(mktemp -d) || exit 1
+trap 'rm -rf "$dir"' EXIT
+for f in gates.py gates_base.py; do
+  git show "$ref:tools/$f" > "$dir/$f" 2>/dev/null || rm -f "$dir/$f"
+done
+if [ -f "$dir/gates.py" ]; then GATE_HOOK=1 python "$dir/gates.py" "--$1" "$2"; exit $?; fi
+# The trunk has no gate yet: the one in this folder.
+if [ -f tools/gates.py ]; then python tools/gates.py "--$1" "$2"; exit $?; fi
+# A folder on a branch older than the gates: its own work goes on, the trunk does not take anything from here.
+if [ "$1" = push ]; then grep -q " refs/heads/$trunk "; else [ "$(git symbolic-ref --short -q HEAD)" = "$trunk" ]; fi
+if [ $? = 0 ]; then echo "GATE: this folder has no tools/gates.py, so $trunk is refused here: merge $trunk into the branch first" >&2; exit 1; fi
+echo "note: this branch is older than the gates, so nothing was checked" >&2
