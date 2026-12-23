@@ -11,6 +11,7 @@ tools/gates.json says what the project runs:
   {"trunk": "main", "code": "^(src|app)/", "commit": ["npm test"], "merge": ["npm run test:all"],
    "sensitive": "password|token|innerHTML"}
 code       paths that need the commands (a change to other files is only scanned for secrets)
+Code reaches the trunk only when a commit says where else the problem was looked for: a line "Where else: ..." in its message.
 scan_secrets  false only for a private repository that keeps live values on purpose
 sensitive  added or removed lines that need a recorded review before they reach the trunk (a change to the gates always does)
 """
@@ -107,6 +108,11 @@ def reviewed(cfg, base, tip):
     return False
 
 
+def says_where_else(base, tip):
+    """A fix is one example of a class: some commit coming in says where else it was looked for (or that it is a new feature)."""
+    return bool(re.search(r"^Where else: *\S.{11,}", git("log", "--format=%B", f"{base}..{tip}"), re.M | re.I))
+
+
 def judge(cfg, base, tip, diff, stage):
     bad = secret_hits(diff) if cfg.get("scan_secrets", True) else []
     code = re.compile(cfg.get("code", "."))
@@ -114,6 +120,9 @@ def judge(cfg, base, tip, diff, stage):
         bad.append('a sensitive change with no recorded review of its latest version: have it reviewed, then python tools/gates.py --record-review "..."')
     if not any(code.search(n) for n in re.findall(r"^(?:\+\+\+ b|--- a)/(.*)$", diff, re.M)):
         return bad
+    if stage == "merge" and cfg.get("where_else", True) and not says_where_else(base, tip):
+        bad.append('no commit says where else this could go wrong. Look, then add a line to a commit message: '
+                   '"Where else: <promise that broke; other places looked at; what catches it now>" or "Where else: new feature, <what it adds>"')
     return bad + run(cfg.get("commit", []) + (cfg.get("merge", []) if stage == "merge" else []))
 
 
@@ -206,7 +215,12 @@ def self_test():
         five = commit("notes.md", "plain\n")
         ok, no = f'"{sys.executable}" -c "raise SystemExit(0)"', f'"{sys.executable}" -c "raise SystemExit(1)"'
         diff = lambda x, y: git("diff", "-U0", x, y)
-        cfg = lambda **k: {"code": "^src/", "sensitive": "innerHTML", **k}
+        cfg = lambda **k: {"code": "^src/", "sensitive": "innerHTML", "where_else": False, **k}
+        expect("code nobody looked further than needs a Where else line", len(judge(cfg(where_else=True), one, two, diff(one, two), "merge")) == 1)
+        expect("a commit on a branch does not", judge(cfg(where_else=True), one, two, diff(one, two), "commit") == [])
+        expect("a change outside the code does not", judge(cfg(where_else=True, scan_secrets=False), four, five, diff(four, five), "merge") == [])
+        git("commit", "--allow-empty", "-qm", "x\n\nWhere else: every list in src, none had it")
+        expect("the line in any commit coming in is enough", judge(cfg(where_else=True), one, "HEAD", diff(one, two), "merge") == [])
         expect("a failing command stops a commit", len(judge(cfg(commit=[no]), one, two, diff(one, two), "commit")) == 1)
         expect("a passing command lets it through", judge(cfg(commit=[ok]), one, two, diff(one, two), "commit") == [])
         expect("the slow command runs only for the trunk", judge(cfg(merge=[no]), one, two, diff(one, two), "commit") == [] and len(judge(cfg(merge=[no]), one, two, diff(one, two), "merge")) == 1)
