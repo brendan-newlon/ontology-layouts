@@ -9,8 +9,8 @@ trap 'rm -rf "$dir"' EXIT
 for f in gates.py gates_base.py; do
   git show "$ref:tools/$f" > "$dir/$f" 2>/dev/null || rm -f "$dir/$f"
 done
-if [ -f "$dir/gates.py" ]; then GATE_HOOK=1 python "$dir/gates.py" "--$1" "$2"; exit $?; fi
-# The trunk has no gate yet: the one in this folder.
+if grep -q GATE_HOOK "$dir/gates.py" "$dir/gates_base.py" 2>/dev/null; then GATE_HOOK=1 python "$dir/gates.py" "--$1" "$2"; exit $?; fi
+# The trunk has no gate yet, or one from before this rule: the one in this folder.
 if [ -f tools/gates.py ]; then python tools/gates.py "--$1" "$2"; exit $?; fi
 # A folder on a branch older than the gates: its own work goes on, the trunk does not take anything from here.
 if [ "$1" = push ]; then grep -q " refs/heads/$trunk "; else [ "$(git symbolic-ref --short -q HEAD)" = "$trunk" ]; fi
