@@ -1,0 +1,8 @@
+{
+  "trunk": "main",
+  "code": "^(src|dist|tests)/",
+  "commit": [],
+  "merge": [
+    "node tests/check_ontology_layout.mjs"
+  ]
+}

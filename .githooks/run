@@ -1,0 +1,31 @@
+#!/bin/sh
+# Finds the gate and runs it: run <commit|merge|push> [remote]. See docs/claude/quality-promises.md.
+# The copy already on the trunk judges, so that an incoming change to the gate cannot let itself in. For a push that is the trunk of
+# its own remote, wherever it is pushed to; code that was only fetched from somewhere else is never run.
+trunk=$(git config gates.trunk || echo main)
+here=$(cd "$(dirname "$0")" && pwd)
+stage=$1 remote=$2 ref=HEAD
+[ "$stage" = push ] && ref="refs/remotes/$(git config "branch.$trunk.remote" || echo origin)/$trunk"
+if id=$(git rev-parse -q --verify "$ref:tools/gates.py"); then
+  # Kept in a folder named after its content, so it is written once and never changed: several sessions may be reading it.
+  id=$id-$(git rev-parse -q --verify "$ref:tools/gates_base.py")
+  dir=$(git rev-parse --path-format=absolute --git-common-dir)/gate-judge/$id
+  mkdir -p "$dir"
+  for f in gates.py gates_base.py; do
+    [ -f "$dir/$f" ] && continue
+    git cat-file -e "$ref:tools/$f" 2>/dev/null || continue
+    git show "$ref:tools/$f" > "$dir/$f.$$" && mv -f "$dir/$f.$$" "$dir/$f" 2>/dev/null
+    if [ ! -f "$dir/$f" ]; then echo "GATE: could not prepare the gate of $ref in $dir" >&2; exit 1; fi
+  done
+  # One from before this rule cannot run from another folder.
+  if grep -q GATE_HOOK "$dir"/gates*.py; then GATE_HOOK=1 python "$dir/gates.py" "--$stage" "$remote"; exit $?; fi
+fi
+if [ ! -f tools/gates.py ] && [ "$stage" != push ] && [ "$(git symbolic-ref --short -q HEAD)" != "$trunk" ]; then
+  echo "note: this branch is older than the gates, so nothing was checked" >&2
+  exit 0
+fi
+# The trunk has no gate yet: the copy that was installed, else the one in this folder.
+if [ -f "$here/gates.py" ]; then GATE_HOOK=1 python "$here/gates.py" "--$stage" "$remote"; exit $?; fi
+if [ -f tools/gates.py ]; then python tools/gates.py "--$stage" "$remote"; exit $?; fi
+echo "GATE: the gate is not installed here: python tools/gates.py --install, from a folder that has it" >&2
+exit 1
